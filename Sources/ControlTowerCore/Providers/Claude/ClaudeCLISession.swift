@@ -36,14 +36,29 @@ public actor ClaudeCLISession {
     private var binaryPath: String?
     private var startedAt: Date?
 
-    /// Auto-responses for common prompts
+    /// Auto-responses for prompts that can still appear while a command runs.
+    /// Folder trust is handled once, at start-up (see `prepareSession`): its
+    /// default answer is "No, exit", so pressing Enter there quits Claude.
     private let promptSends: [String: String] = [
-        "Do you trust the files in this folder?": "y\r",
-        "Quick safety check:": "\r",
-        "Yes, I trust this folder": "\r",
         "Ready to code here?": "\r",
         "Press Enter to continue": "\r",
     ]
+
+    /// First-run screens Claude Code can show before its prompt is usable,
+    /// with the keys that accept them. Each is answered at most once.
+    private static let startupScreens: [(needle: String, keys: [String])] = [
+        // Folder trust: options are "No, exit" (selected) and "Yes, I trust
+        // this folder", so move down before confirming.
+        ("Yes, I trust this folder", ["\u{1b}[B", "\r"]),
+        // Older wording of the trust prompt.
+        ("Do you trust the files in this folder?", ["y", "\r"]),
+        // Theme picker shown when Claude Code has never run in a terminal.
+        ("Choose the text style", ["\r"]),
+        ("Press Enter to continue", ["\r"]),
+        ("Ready to code here?", ["\r"]),
+    ]
+
+    private var isPrepared = false
 
     /// Command-specific auto-responses
     private static func commandPaletteSends(for subcommand: String) -> [String: String] {
@@ -111,14 +126,9 @@ public actor ClaudeCLISession {
     ) async throws -> String {
         try self.ensureStarted(binary: binary)
 
-        // Wait for CLI to initialize
-        if let startedAt {
-            let sinceStart = Date().timeIntervalSince(startedAt)
-            if sinceStart < 2.0 {
-                let delay = UInt64((2.0 - sinceStart) * 1_000_000_000)
-                try await Task.sleep(nanoseconds: delay)
-            }
-        }
+        // Get past any first-run screens before typing the command; text typed
+        // into those screens selects their (destructive) defaults.
+        try await self.prepareSession(timeout: min(20, max(8, timeout)))
         self.drainOutput()
 
         // Send the subcommand
@@ -226,6 +236,58 @@ public actor ClaudeCLISession {
 
     public func reset() {
         self.cleanup()
+    }
+
+    /// Waits until Claude Code is idle at its prompt, answering first-run
+    /// screens (folder trust, theme picker, notices) on the way.
+    private func prepareSession(timeout: TimeInterval) async throws {
+        guard !self.isPrepared else { return }
+
+        let cursorQuery = Data([0x1B, 0x5B, 0x36, 0x6E])
+        var screen = ""
+        var utf8Carry = Data()
+        var answered = Set<String>()
+        var sawOutput = false
+        var lastOutputAt = Date()
+        let deadline = Date().addingTimeInterval(timeout)
+
+        while Date() < deadline {
+            let chunk = self.readChunk()
+            if !chunk.isEmpty {
+                sawOutput = true
+                lastOutputAt = Date()
+                if chunk.range(of: cursorQuery) != nil {
+                    try? self.send("\u{1b}[1;1R")
+                }
+                Self.appendScanText(newData: chunk, scanTailText: &screen, utf8Carry: &utf8Carry)
+                if screen.count > 16384 { screen = String(screen.suffix(16384)) }
+            }
+
+            let normalized = Self.normalizedNeedle(TextParsing.stripANSICodes(screen))
+            if let match = Self.startupScreens.first(where: { item in
+                !answered.contains(item.needle) && normalized.contains(Self.normalizedNeedle(item.needle))
+            }) {
+                answered.insert(match.needle)
+                for key in match.keys {
+                    try self.send(key)
+                    try await Task.sleep(nanoseconds: 350_000_000)
+                }
+                // React only to what is drawn after this answer.
+                screen = ""
+                lastOutputAt = Date()
+                continue
+            }
+
+            if let proc = self.process, !proc.isRunning {
+                throw SessionError.processExited
+            }
+            // Idle for a moment after drawing: the prompt is ready.
+            if sawOutput, Date().timeIntervalSince(lastOutputAt) > 1.5 {
+                break
+            }
+            try await Task.sleep(nanoseconds: 80_000_000)
+        }
+        self.isPrepared = true
     }
 
     // MARK: - Private helpers
@@ -382,6 +444,7 @@ public actor ClaudeCLISession {
         self.primaryFD = -1
         self.processGroup = nil
         self.startedAt = nil
+        self.isPrepared = false
     }
 
     private func readChunk() -> Data {

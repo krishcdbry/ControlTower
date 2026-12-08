@@ -14,7 +14,8 @@ public struct AntigravityCLIStrategy: ProviderFetchStrategy, Sendable {
     public init() {}
 
     public func isAvailable(_ context: ProviderFetchContext) async -> Bool {
-        // Simple check: just look for the process, don't require full detection
+        if Self.discoverDaemon() != nil { return true }
+        // Older versions: look for the language server process.
         do {
             let env = ProcessInfo.processInfo.environment
             let result = try await CLIExecutor.run(
@@ -31,15 +32,20 @@ public struct AntigravityCLIStrategy: ProviderFetchStrategy, Sendable {
     }
 
     public func fetch(_ context: ProviderFetchContext) async throws -> ProviderFetchResult {
-        let processInfo = try await Self.detectProcessInfo()
-        let ports = try await Self.listeningPorts(pid: processInfo.pid)
-        let connectPort = try await Self.findWorkingPort(ports: ports, csrfToken: processInfo.csrfToken)
-
-        let context = RequestContext(
-            httpsPort: connectPort,
-            httpPort: processInfo.extensionPort,
-            csrfToken: processInfo.csrfToken
-        )
+        let context: RequestContext
+        if let discovered = Self.discoverDaemon() {
+            context = discovered
+        } else {
+            // Older versions put the token and ports on the command line.
+            let processInfo = try await Self.detectProcessInfo()
+            let ports = try await Self.listeningPorts(pid: processInfo.pid)
+            let connectPort = try await Self.findWorkingPort(ports: ports, csrfToken: processInfo.csrfToken)
+            context = RequestContext(
+                httpsPort: connectPort,
+                httpPort: processInfo.extensionPort,
+                csrfToken: processInfo.csrfToken
+            )
+        }
 
         // Try GetUserStatus first, fall back to GetCommandModelConfigs
         do {
@@ -63,6 +69,45 @@ public struct AntigravityCLIStrategy: ProviderFetchStrategy, Sendable {
 
     public func shouldFallback(on error: Error, context: ProviderFetchContext) -> Bool {
         false
+    }
+
+    // MARK: - Discovery File
+
+    private struct DaemonInfo: Decodable {
+        let pid: Int
+        let httpsPort: Int?
+        let httpPort: Int?
+        let csrfToken: String
+    }
+
+    /// Antigravity 2.x runs `Antigravity.app/Contents/Resources/bin/language_server`
+    /// and no longer puts its CSRF token on the command line. It writes the
+    /// token and ports to `~/.gemini/antigravity/daemon/hub_<port>.json` instead.
+    private static func discoverDaemon() -> RequestContext? {
+        let fm = FileManager.default
+        let dir = fm.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/antigravity/daemon", isDirectory: true)
+        guard let files = try? fm.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.contentModificationDateKey]
+        ) else { return nil }
+
+        let newestFirst = files
+            .filter { $0.pathExtension == "json" }
+            .sorted {
+                let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                return a > b
+            }
+        for file in newestFirst {
+            guard let data = try? Data(contentsOf: file),
+                  let info = try? JSONDecoder().decode(DaemonInfo.self, from: data),
+                  !info.csrfToken.isEmpty,
+                  let port = info.httpsPort ?? info.httpPort else { continue }
+            // Skip files left behind by a server that has exited.
+            guard kill(pid_t(info.pid), 0) == 0 || errno == EPERM else { continue }
+            return RequestContext(httpsPort: port, httpPort: info.httpPort, csrfToken: info.csrfToken)
+        }
+        return nil
     }
 
     // MARK: - Process Detection
@@ -374,41 +419,44 @@ public struct AntigravityCLIStrategy: ProviderFetchStrategy, Sendable {
         )
     }
 
-    private static func selectModels(_ models: [ModelQuota]) -> [ModelQuota] {
-        var ordered: [ModelQuota] = []
-
-        // Prioritize Claude (without thinking), Gemini Pro, Gemini Flash
-        if let claude = models.first(where: { isClaudeWithoutThinking($0.label) }) {
-            ordered.append(claude)
+    /// One entry per model family ("Gemini 4 Neon (High)" -> "Gemini 4 Neon"),
+    /// using the fullest variant, fullest family first. On ties, the first
+    /// family of each vendor (Claude, Gemini, ...) comes before the rest, so the
+    /// menu shows a mix rather than three variants of one vendor.
+    static func selectModels(_ models: [ModelQuota]) -> [ModelQuota] {
+        var families: [(name: String, quota: ModelQuota, order: Int)] = []
+        for (index, model) in models.enumerated() {
+            let name = model.label
+                .replacingOccurrences(of: #"\s*\([^)]*\)\s*$"#, with: "", options: .regularExpression)
+            if let i = families.firstIndex(where: { $0.name == name }) {
+                if model.remainingPercent < families[i].quota.remainingPercent {
+                    families[i].quota = model
+                }
+            } else {
+                families.append((name, model, index))
+            }
         }
-        if let pro = models.first(where: { isGeminiProLow($0.label) }),
-           !ordered.contains(where: { $0.label == pro.label }) {
-            ordered.append(pro)
+
+        // "Orchestrator" entries route requests internally; show them only if
+        // nothing else has a quota.
+        let visible = families.filter { !$0.name.lowercased().hasPrefix("orchestrator") }
+        let pool = visible.isEmpty ? families : visible
+
+        var seenVendors = Set<String>()
+        let ranked = pool.map { family -> (name: String, quota: ModelQuota, order: Int, firstOfVendor: Bool) in
+            let vendor = family.name.split(separator: " ").first.map { $0.lowercased() } ?? family.name
+            return (family.name, family.quota, family.order, seenVendors.insert(vendor).inserted)
         }
-        if let flash = models.first(where: { isGeminiFlash($0.label) }),
-           !ordered.contains(where: { $0.label == flash.label }) {
-            ordered.append(flash)
-        }
 
-        if ordered.isEmpty {
-            ordered.append(contentsOf: models.sorted(by: { $0.remainingPercent < $1.remainingPercent }))
-        }
-        return ordered
-    }
-
-    private static func isClaudeWithoutThinking(_ label: String) -> Bool {
-        let lower = label.lowercased()
-        return lower.contains("claude") && !lower.contains("thinking")
-    }
-
-    private static func isGeminiProLow(_ label: String) -> Bool {
-        let lower = label.lowercased()
-        return lower.contains("pro") && lower.contains("low")
-    }
-
-    private static func isGeminiFlash(_ label: String) -> Bool {
-        let lower = label.lowercased()
-        return lower.contains("gemini") && lower.contains("flash")
+        return ranked
+            .sorted { a, b in
+                if a.quota.remainingPercent != b.quota.remainingPercent {
+                    return a.quota.remainingPercent < b.quota.remainingPercent
+                }
+                if a.firstOfVendor != b.firstOfVendor { return a.firstOfVendor }
+                return a.order < b.order
+            }
+            .map { ModelQuota(label: $0.name, modelId: $0.quota.modelId, remainingFraction: $0.quota.remainingFraction, resetTime: $0.quota.resetTime) }
     }
 
     private static func parseDate(_ value: String) -> Date? {
@@ -424,7 +472,7 @@ public struct AntigravityCLIStrategy: ProviderFetchStrategy, Sendable {
 
 // MARK: - Model Quota
 
-private struct ModelQuota: Sendable {
+struct ModelQuota: Sendable {
     let label: String
     let modelId: String
     let remainingFraction: Double?

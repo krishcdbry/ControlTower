@@ -233,7 +233,7 @@ final class StatusItemController: NSObject {
                     Task { @MainActor [weak self] in
                         guard let self else { return }
                         self.ledgerStore.refresh(force: true)
-                        await self.usageStore.refresh()
+                        await self.usageStore.refresh(userInitiated: true)
                     }
                 },
                 onSettings: { [weak self] in
@@ -310,7 +310,7 @@ final class StatusItemController: NSObject {
 
     @objc private func refreshNow() {
         Task {
-            await self.usageStore.refresh()
+            await self.usageStore.refresh(userInitiated: true)
         }
     }
 
@@ -319,8 +319,7 @@ final class StatusItemController: NSObject {
     }
 
     private func openSettings() {
-        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
-        NSApp.activate(ignoringOtherApps: true)
+        SettingsWindowController.shared.show(settings: self.settingsStore, usageStore: self.usageStore)
     }
 
     @objc private func quitApp() {

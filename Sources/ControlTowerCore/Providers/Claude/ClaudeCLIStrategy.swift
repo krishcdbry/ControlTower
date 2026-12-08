@@ -48,17 +48,12 @@ public struct ClaudeCLIStrategy: ProviderFetchStrategy, Sendable {
 
     private static func capture(subcommand: String, binary: String, timeout: TimeInterval) async throws -> String {
         let stopOnSubstrings = subcommand == "/usage"
-            ? [
-                "Current week (all models)",
-                "Current week (Opus)",
-                "Current week (Sonnet only)",
-                "Current week (Sonnet)",
-                "Current session",
-                "Failed to load usage data",
-            ]
+            ? ["Current week", "Current session", "Failed to load usage data"]
             : []
         let idleTimeout: TimeInterval? = subcommand == "/usage" ? nil : 3.0
-        let sendEnterEvery: TimeInterval? = subcommand == "/usage" ? 0.8 : nil
+        // No periodic Enter: the usage panel is a settings dialog, and Enter
+        // there acts on the selected control.
+        let sendEnterEvery: TimeInterval? = nil
 
         do {
             return try await ClaudeCLISession.shared.capture(
@@ -67,7 +62,8 @@ public struct ClaudeCLIStrategy: ProviderFetchStrategy, Sendable {
                 timeout: timeout,
                 idleTimeout: idleTimeout,
                 stopOnSubstrings: stopOnSubstrings,
-                settleAfterStop: subcommand == "/usage" ? 2.0 : 0.25,
+                // The per-model week and later refreshes render after the first label.
+                settleAfterStop: subcommand == "/usage" ? 3.0 : 0.25,
                 sendEnterEvery: sendEnterEvery
             )
         } catch ClaudeCLISession.SessionError.processExited {
@@ -117,237 +113,116 @@ public struct ClaudeCLIStrategy: ProviderFetchStrategy, Sendable {
 
     // MARK: - Output Parsing
 
-    private static func parseUsageOutput(usageText: String, statusText: String?) throws -> UsageSnapshot {
-        let clean = TextParsing.stripANSICodes(usageText)
-        let statusClean = statusText.map { TextParsing.stripANSICodes($0) }
+    /// One limit from the `/usage` panel, e.g. "Current week (all models) ██ 4% used
+    /// Resets Dec 15 at 7:30am (Europe/London)".
+    struct UsageLine: Equatable {
+        /// "session", "all models", or a model name such as "Fable" or "Opus".
+        let scope: String
+        let usedPercent: Double
+        let reset: String?
+    }
 
-        guard !clean.isEmpty else {
+    static func parseUsageOutput(usageText: String, statusText: String?) throws -> UsageSnapshot {
+        let flat = flattenTerminalOutput(usageText)
+        guard !flat.isEmpty else {
             throw ProviderFetchError.parseError("Empty usage output")
         }
-
-        // Check for usage errors
-        if let usageError = extractUsageError(text: clean) {
+        if let usageError = extractUsageError(text: flat) {
             throw ProviderFetchError.apiError(usageError)
         }
 
-        // Trim to the latest usage panel
-        let usagePanelText = trimToLatestUsagePanel(clean) ?? clean
-        let lines = usagePanelText.components(separatedBy: .newlines)
-        let normalizedLines = lines.map { TextParsing.normalizedForSearch($0) }
-
-        // Extract session percentage (inverted - CLI shows "X% left")
-        var sessionPct = extractPercent(labelSubstring: "current session", lines: lines, normalizedLines: normalizedLines)
-        var weeklyPct = extractPercent(labelSubstring: "current week (all models)", lines: lines, normalizedLines: normalizedLines)
-        var opusPct = extractPercent(
-            labelSubstrings: ["current week (opus)", "current week (sonnet only)", "current week (sonnet)"],
-            lines: lines,
-            normalizedLines: normalizedLines
-        )
-
-        // Fallback: ordered percent scraping
-        let compactContext = usagePanelText.lowercased().filter { !$0.isWhitespace }
-        let hasWeeklyLabel = compactContext.contains("currentweek")
-        let hasOpusLabel = compactContext.contains("opus") || compactContext.contains("sonnet")
-
-        if sessionPct == nil || (hasWeeklyLabel && weeklyPct == nil) || (hasOpusLabel && opusPct == nil) {
-            let ordered = allPercents(usagePanelText)
-            if sessionPct == nil, ordered.indices.contains(0) { sessionPct = ordered[0] }
-            if hasWeeklyLabel, weeklyPct == nil, ordered.indices.contains(1) { weeklyPct = ordered[1] }
-            if hasOpusLabel, opusPct == nil, ordered.indices.contains(2) { opusPct = ordered[2] }
+        let lines = usageLines(in: flat)
+        guard !lines.isEmpty else {
+            throw ProviderFetchError.parseError("No usage limits in Claude's /usage output")
         }
 
-        guard let sessionPercentLeft = sessionPct else {
-            throw ProviderFetchError.parseError("Missing Current session in usage output")
-        }
+        let session = lines.last { $0.scope == "session" }
+        let weekly = lines.last { $0.scope == "all models" }
+        // Per-model weekly limits (Opus, Sonnet, Fable...): show the fullest.
+        let modelLines = Dictionary(grouping: lines.filter { $0.scope != "session" && $0.scope != "all models" }, by: \.scope)
+            .compactMap { $0.value.last }
+        let model = modelLines.max { $0.usedPercent < $1.usedPercent }
 
-        // Extract reset descriptions
-        let sessionReset = extractReset(labelSubstring: "current session", lines: lines, normalizedLines: normalizedLines)
-        let weeklyReset = hasWeeklyLabel
-            ? extractReset(labelSubstring: "current week (all models)", lines: lines, normalizedLines: normalizedLines)
-            : nil
-        let opusReset = hasOpusLabel
-            ? extractReset(
-                labelSubstrings: ["current week (opus)", "current week (sonnet only)", "current week (sonnet)"],
-                lines: lines,
-                normalizedLines: normalizedLines
-            )
-            : nil
-
-        // Extract identity
-        let identity = extractIdentity(usageText: clean, statusText: statusClean)
-
-        // Convert "percent left" to "percent used" for our model
-        // The CLI shows "X% left", we store "X% used"
-        let sessionUsedPercent = 100.0 - Double(sessionPercentLeft)
-        let weeklyUsedPercent = weeklyPct.map { 100.0 - Double($0) }
-        let opusUsedPercent = opusPct.map { 100.0 - Double($0) }
-
-        // Build rate windows
-        let primary = RateWindow(
-            usedPercent: sessionUsedPercent,
-            windowMinutes: 5 * 60,
-            resetsAt: parseResetDate(from: sessionReset),
-            resetDescription: sessionReset,
-            label: "Session"
-        )
-
-        let secondary = weeklyUsedPercent.map { pct in
+        func window(_ line: UsageLine, minutes: Int, label: String) -> RateWindow {
             RateWindow(
-                usedPercent: pct,
-                windowMinutes: 7 * 24 * 60,
-                resetsAt: parseResetDate(from: weeklyReset),
-                resetDescription: weeklyReset,
-                label: "Weekly"
+                usedPercent: line.usedPercent,
+                windowMinutes: minutes,
+                resetsAt: parseResetDate(from: line.reset),
+                resetDescription: line.reset,
+                label: label
             )
         }
 
-        let tertiary = opusUsedPercent.map { pct in
-            RateWindow(
-                usedPercent: pct,
-                windowMinutes: 7 * 24 * 60,
-                resetsAt: parseResetDate(from: opusReset),
-                resetDescription: opusReset,
-                label: opusPct != nil && compactContext.contains("opus") ? "Opus" : "Sonnet"
-            )
-        }
-
+        let statusClean = statusText.map { flattenTerminalOutput($0) }
         return UsageSnapshot(
             providerID: .claude,
-            primary: primary,
-            secondary: secondary,
-            tertiary: tertiary,
+            primary: session.map { window($0, minutes: 5 * 60, label: "Session") },
+            secondary: weekly.map { window($0, minutes: 7 * 24 * 60, label: "Weekly") },
+            tertiary: model.map { window($0, minutes: 7 * 24 * 60, label: modelLabel($0.scope)) },
             cost: nil,
             updatedAt: Date(),
-            identity: identity
+            identity: extractIdentity(usageText: flat, statusText: statusClean)
         )
     }
 
-    // MARK: - Parsing Helpers
+    /// Turns raw TUI output into one line of plain text: escape sequences
+    /// (colours, cursor moves, mode switches) become spaces.
+    static func flattenTerminalOutput(_ text: String) -> String {
+        var result = text
+        let patterns = [
+            #"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"#, // OSC (titles, hyperlinks)
+            #"\x1b\[[0-9;?<>=]*[ -/]*[@-~]"#, // CSI, including private modes
+            #"\x1b[()][A-Za-z0-9]"#, // charset selection
+            #"\x1b."#, // anything else
+            #"\s+"#,
+        ]
+        for pattern in patterns {
+            result = result.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
+        }
+        return result.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
-    private static func extractPercent(labelSubstring: String, lines: [String], normalizedLines: [String]) -> Int? {
-        let label = TextParsing.normalizedForSearch(labelSubstring)
-        for (idx, normalizedLine) in normalizedLines.enumerated() where normalizedLine.contains(label) {
-            let window = lines.dropFirst(idx).prefix(12)
-            for candidate in window {
-                if let pct = percentFromLine(candidate) { return pct }
+    /// Every "Current session" / "Current week (...)" limit in the text, in order.
+    /// The panel redraws while it refreshes, so a limit can appear several times;
+    /// callers keep the last one.
+    static func usageLines(in flat: String) -> [UsageLine] {
+        let pattern = #"current\s+(session|week\s*\(([^)]{1,40})\))[^\d%]{0,80}?(\d{1,3}(?:\.\d+)?)\s*%\s*(used|left|remaining)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
+        let ns = flat as NSString
+        return regex.matches(in: flat, range: NSRange(location: 0, length: ns.length)).compactMap { match in
+            guard let value = Double(ns.substring(with: match.range(at: 3))) else { return nil }
+            let kind = ns.substring(with: match.range(at: 4)).lowercased()
+            let used = kind == "used" ? value : 100 - value
+            let scope: String = match.range(at: 2).location != NSNotFound
+                ? ns.substring(with: match.range(at: 2)).trimmingCharacters(in: .whitespaces)
+                : "session"
+            let tailStart = match.range.location + match.range.length
+            let tail = ns.substring(with: NSRange(location: tailStart, length: min(160, ns.length - tailStart)))
+            return UsageLine(
+                scope: scope.lowercased() == "all models" ? "all models" : scope,
+                usedPercent: max(0, min(100, used)),
+                reset: resetText(after: tail)
+            )
+        }
+    }
+
+    /// "Resets Dec 15 at 7:30am (Europe/London)" at the start of `tail`.
+    private static func resetText(after tail: String) -> String? {
+        let withZone = #"^\s*(resets?\s+[^()]{1,60}?\([^)]{1,40}\))"#
+        let withoutZone = #"^\s*(resets?\s+.{1,40}?)(?=\s+(?:what|current|esc|usage|approximate)\b|$)"#
+        for pattern in [withZone, withoutZone] {
+            if let found = TextParsing.extractFirst(pattern: pattern, text: tail),
+               !found.lowercased().contains("current") {
+                return found
             }
         }
         return nil
     }
 
-    private static func extractPercent(labelSubstrings: [String], lines: [String], normalizedLines: [String]) -> Int? {
-        for label in labelSubstrings {
-            if let value = extractPercent(labelSubstring: label, lines: lines, normalizedLines: normalizedLines) {
-                return value
-            }
-        }
-        return nil
-    }
-
-    private static func percentFromLine(_ line: String, assumeRemainingWhenUnclear: Bool = false) -> Int? {
-        // Skip status context lines (model selection bars)
-        if isLikelyStatusContextLine(line) { return nil }
-
-        let pattern = #"([0-9]{1,3}(?:\.[0-9]+)?)\s*%"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
-        let range = NSRange(line.startIndex..<line.endIndex, in: line)
-        guard let match = regex.firstMatch(in: line, options: [], range: range),
-              match.numberOfRanges >= 2,
-              let valRange = Range(match.range(at: 1), in: line) else { return nil }
-
-        let rawVal = Double(line[valRange]) ?? 0
-        let clamped = max(0, min(100, rawVal))
-        let lower = line.lowercased()
-
-        // Determine if this is "used" or "remaining" percentage
-        let usedKeywords = ["used", "spent", "consumed"]
-        let remainingKeywords = ["left", "remaining", "available"]
-
-        if usedKeywords.contains(where: lower.contains) {
-            // If it says "used", invert to get "remaining"
-            return Int(max(0, min(100, 100 - clamped)).rounded())
-        }
-        if remainingKeywords.contains(where: lower.contains) {
-            return Int(clamped.rounded())
-        }
-        return assumeRemainingWhenUnclear ? Int(clamped.rounded()) : nil
-    }
-
-    private static func isLikelyStatusContextLine(_ line: String) -> Bool {
-        guard line.contains("|") else { return false }
-        let lower = line.lowercased()
-        let modelTokens = ["opus", "sonnet", "haiku", "default"]
-        return modelTokens.contains(where: lower.contains)
-    }
-
-    private static func allPercents(_ text: String) -> [Int] {
-        let lines = text.components(separatedBy: .newlines)
-        let normalized = text.lowercased().filter { !$0.isWhitespace }
-        let hasUsageWindows = normalized.contains("currentsession") || normalized.contains("currentweek")
-        let hasLoading = normalized.contains("loadingusage")
-        let hasUsagePercentKeywords = normalized.contains("used") || normalized.contains("left")
-            || normalized.contains("remaining") || normalized.contains("available")
-
-        guard hasUsageWindows || hasLoading else { return [] }
-        if hasLoading && !hasUsageWindows { return [] }
-        guard hasUsagePercentKeywords else { return [] }
-
-        return lines.compactMap { percentFromLine($0, assumeRemainingWhenUnclear: false) }
-    }
-
-    private static func trimToLatestUsagePanel(_ text: String) -> String? {
-        guard let settingsRange = text.range(of: "Settings:", options: [.caseInsensitive, .backwards]) else {
-            return nil
-        }
-        let tail = text[settingsRange.lowerBound...]
-        guard tail.range(of: "Usage", options: .caseInsensitive) != nil else { return nil }
-
-        let lower = tail.lowercased()
-        let hasPercent = lower.contains("%")
-        let hasUsageWords = lower.contains("used") || lower.contains("left") || lower.contains("remaining")
-            || lower.contains("available")
-        let hasLoading = lower.contains("loading usage")
-
-        guard (hasPercent && hasUsageWords) || hasLoading else { return nil }
-        return String(tail)
-    }
-
-    private static func extractReset(labelSubstring: String, lines: [String], normalizedLines: [String]) -> String? {
-        let label = TextParsing.normalizedForSearch(labelSubstring)
-        for (idx, normalizedLine) in normalizedLines.enumerated() where normalizedLine.contains(label) {
-            let window = lines.dropFirst(idx).prefix(14)
-            for candidate in window {
-                let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
-                let normalized = TextParsing.normalizedForSearch(trimmed)
-                if normalized.hasPrefix("current "), !normalized.contains(label) { break }
-                if let reset = resetFromLine(candidate) { return reset }
-            }
-        }
-        return nil
-    }
-
-    private static func extractReset(labelSubstrings: [String], lines: [String], normalizedLines: [String]) -> String? {
-        for label in labelSubstrings {
-            if let value = extractReset(labelSubstring: label, lines: lines, normalizedLines: normalizedLines) {
-                return value
-            }
-        }
-        return nil
-    }
-
-    private static func resetFromLine(_ line: String) -> String? {
-        guard let range = line.range(of: "Resets", options: [.caseInsensitive]) else { return nil }
-        let raw = String(line[range.lowerBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-        return cleanResetLine(raw)
-    }
-
-    private static func cleanResetLine(_ raw: String) -> String {
-        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        cleaned = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: " )"))
-        let openCount = cleaned.count(where: { $0 == "(" })
-        let closeCount = cleaned.count(where: { $0 == ")" })
-        if openCount > closeCount { cleaned.append(")") }
-        return cleaned
+    /// "Sonnet only" -> "Sonnet", "fable" -> "Fable".
+    private static func modelLabel(_ scope: String) -> String {
+        let name = scope.replacingOccurrences(of: #"(?i)\s+only$"#, with: "", options: .regularExpression)
+        return name.prefix(1).uppercased() + name.dropFirst()
     }
 
     private static func extractUsageError(text: String) -> String? {
@@ -428,26 +303,13 @@ public struct ClaudeCLIStrategy: ProviderFetchStrategy, Sendable {
             return cleanPlan(explicit)
         }
 
-        // Capture "Claude <...>" phrases (Max/Pro/Ultra/Team)
-        let planPattern = #"(?i)(claude\s+[a-z0-9][a-z0-9\s._-]{0,24})"#
-        var candidates: [String] = []
-        if let regex = try? NSRegularExpression(pattern: planPattern, options: []) {
-            let nsrange = NSRange(text.startIndex..<text.endIndex, in: text)
-            regex.enumerateMatches(in: text, options: [], range: nsrange) { match, _, _ in
-                guard let match,
-                      match.numberOfRanges >= 2,
-                      let r = Range(match.range(at: 1), in: text) else { return }
-                let raw = String(text[r])
-                candidates.append(cleanPlan(raw))
-            }
-        }
-
-        // Filter out "Claude Code" version strings
-        if let plan = candidates.first(where: { cand in
-            let lower = cand.lowercased()
-            return !lower.contains("code v") && !lower.contains("code version") && !lower.contains("code")
-        }) {
-            return plan
+        // Only real plan names: a loose "Claude <word>" match picks up things
+        // like "Claude Browser 3%" from the usage breakdown.
+        if let plan = TextParsing.extractFirst(
+            pattern: #"\b(claude\s+(?:pro|max(?:\s*\d+x)?|team|enterprise|free))\b"#,
+            text: text
+        ) {
+            return cleanPlan(plan)
         }
         return nil
     }
@@ -490,7 +352,12 @@ public struct ClaudeCLIStrategy: ProviderFetchStrategy, Sendable {
             if let date = formatter.date(from: cleanText) {
                 var comps = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
                 comps.second = 0
-                return calendar.date(from: comps)
+                guard let resolved = calendar.date(from: comps) else { return nil }
+                // "Jan 2" read in late December is next year.
+                if resolved < Date().addingTimeInterval(-86_400) {
+                    return calendar.date(byAdding: .year, value: 1, to: resolved)
+                }
+                return resolved
             }
         }
 

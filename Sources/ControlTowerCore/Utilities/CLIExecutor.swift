@@ -68,7 +68,13 @@ public enum CLIExecutor {
         let outputBox = SendableBox<Data>()
         let errorBox = SendableBox<Data>()
         let outputGroup = DispatchGroup()
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
 
+        try process.run()
+
+        // Readers start only once the process exists; otherwise a failed
+        // launch would leave them blocked forever.
         outputGroup.enter()
         DispatchQueue.global().async {
             let data = outputPipe.fileHandleForReading.readDataToEndOfFile()
@@ -83,12 +89,23 @@ public enum CLIExecutor {
             outputGroup.leave()
         }
 
-        try process.run()
-        process.waitUntilExit()
+        // The deadline covers the process itself, so a hung command (a stalled
+        // `gh api`, a keyring prompt) cannot block a refresh forever.
+        let deadline = DispatchTime.now() + timeout
+        if exited.wait(timeout: deadline) == .timedOut {
+            process.terminate()
+            if exited.wait(timeout: .now() + 2) == .timedOut {
+                kill(process.processIdentifier, SIGKILL)
+                _ = exited.wait(timeout: .now() + 1)
+            }
+            outputPipe.fileHandleForReading.closeFile()
+            errorPipe.fileHandleForReading.closeFile()
+            throw CLIError.timeout
+        }
 
-        // Wait for output with timeout
-        let waitResult = outputGroup.wait(timeout: .now() + timeout)
-        if waitResult == .timedOut {
+        // The process has exited; its pipes close once any children holding
+        // them exit too.
+        if outputGroup.wait(timeout: .now() + 5) == .timedOut {
             outputPipe.fileHandleForReading.closeFile()
             errorPipe.fileHandleForReading.closeFile()
             throw CLIError.timeout

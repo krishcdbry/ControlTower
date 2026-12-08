@@ -41,3 +41,6 @@ ControlTower.app/
 # Local development tooling (not part of the public source)
 CLAUDE.md
 .claude/
+
+# Release output
+dist/

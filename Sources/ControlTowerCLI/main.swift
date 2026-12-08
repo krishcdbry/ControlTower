@@ -14,7 +14,11 @@ struct ControlTowerCLI {
 
         switch command {
         case "status", "s":
-            await Self.showStatus(providerName: arguments.dropFirst().first)
+            let options = arguments.dropFirst()
+            await Self.showStatus(
+                providerName: options.first { !$0.hasPrefix("-") },
+                allowPrompts: !options.contains("--no-prompt")
+            )
         case "tokens", "t":
             await Self.showTokens(arguments: Array(arguments.dropFirst()))
         case "list", "l":
@@ -31,7 +35,7 @@ struct ControlTowerCLI {
 
     // MARK: - Commands
 
-    static func showStatus(providerName: String? = nil) async {
+    static func showStatus(providerName: String? = nil, allowPrompts: Bool = true) async {
         let selected = providerName.flatMap { ProviderRegistry.provider(forCLIName: $0) }
         if let providerName, selected == nil {
             print("Unknown provider: \(providerName)")
@@ -41,7 +45,7 @@ struct ControlTowerCLI {
         print("====================")
         print()
 
-        let context = ProviderService.defaultCLIContext()
+        let context = ProviderFetchContext(runtime: .cli, allowsInteraction: allowPrompts)
         let results: [ProviderID: ProviderFetchOutcome]
         if let selected {
             results = [selected: await ProviderService.shared.fetch(provider: selected, context: context)]
@@ -56,14 +60,20 @@ struct ControlTowerCLI {
             if let outcome = results[provider] {
                 switch outcome.result {
                 case .success(let result):
+                    // Show when each limit resets: a low number right after a reset
+                    // is easy to misread as "my usage was not counted".
+                    func line(_ label: String, _ window: RateWindow) -> String {
+                        let reset = window.timeUntilReset().map { "  (resets in \($0))" } ?? ""
+                        return "  \(label): \(String(format: "%.1f%%", window.usedPercent)) used\(reset)"
+                    }
                     if let primary = result.usage.primary {
-                        print("  \(primary.label ?? descriptor.metadata.sessionLabel): \(String(format: "%.1f%%", primary.usedPercent)) used")
+                        print(line(primary.label ?? descriptor.metadata.sessionLabel, primary))
                     }
                     if let secondary = result.usage.secondary {
-                        print("  \(secondary.label ?? descriptor.metadata.quotaLabel): \(String(format: "%.1f%%", secondary.usedPercent)) used")
+                        print(line(secondary.label ?? descriptor.metadata.quotaLabel, secondary))
                     }
                     if let tertiary = result.usage.tertiary, descriptor.metadata.supportsTertiary {
-                        print("  \(descriptor.metadata.tertiaryLabel ?? "Tertiary"): \(String(format: "%.1f%%", tertiary.usedPercent)) used")
+                        print(line(tertiary.label ?? descriptor.metadata.tertiaryLabel ?? "Tertiary", tertiary))
                     }
                     if let identity = result.usage.identity {
                         if let email = identity.email {
@@ -240,6 +250,8 @@ struct ControlTowerCLI {
 
         COMMANDS:
             status, s       Show usage status (optionally: status codex)
+                            --no-prompt: never show a keychain dialog
+                            (for scripts and status bars)
             tokens, t       Show Claude token usage and costs (all apps)
             tokens codex    Show Codex token usage and costs
             list, l         List supported providers
