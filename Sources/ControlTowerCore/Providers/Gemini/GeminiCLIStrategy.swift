@@ -11,7 +11,26 @@ public struct GeminiCLIStrategy: ProviderFetchStrategy, Sendable {
     private static let settingsPath = ".gemini/settings.json"
     private static let accountsPath = ".gemini/google_accounts.json"
 
-    public init() {}
+    private let session: URLSession
+    private let home: URL
+    private let tokenCache: GeminiTokenCache
+    private let oauthClient: @Sendable () -> GeminiOAuthClient?
+
+    public init(session: URLSession = .shared) {
+        self.init(session: session, homeDirectory: nil, tokenCache: .shared, oauthClient: { GeminiOAuthClientLocator.locate() })
+    }
+
+    init(
+        session: URLSession,
+        homeDirectory: URL?,
+        tokenCache: GeminiTokenCache,
+        oauthClient: @escaping @Sendable () -> GeminiOAuthClient?
+    ) {
+        self.session = session
+        self.home = homeDirectory ?? FileManager.default.homeDirectoryForCurrentUser
+        self.tokenCache = tokenCache
+        self.oauthClient = oauthClient
+    }
 
     public func isAvailable(_ context: ProviderFetchContext) async -> Bool {
         // Check for API key in environment
@@ -23,8 +42,7 @@ public struct GeminiCLIStrategy: ProviderFetchStrategy, Sendable {
         }
 
         // Check if OAuth credentials exist
-        let credsPath = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(Self.credentialsPath)
+        let credsPath = home.appendingPathComponent(Self.credentialsPath)
 
         guard FileManager.default.fileExists(atPath: credsPath.path) else {
             return false
@@ -74,7 +92,7 @@ public struct GeminiCLIStrategy: ProviderFetchStrategy, Sendable {
         // Gemini API doesn't expose usage for API keys, only rate limit headers
         let url = URL(string: "https://generativelanguage.googleapis.com/v1/models?key=\(apiKey)")!
 
-        let (_, response) = try await URLSession.shared.data(from: url)
+        let (_, response) = try await session.data(from: url)
 
         guard let http = response as? HTTPURLResponse else {
             throw ProviderFetchError.parseError("Invalid response")
@@ -115,12 +133,18 @@ public struct GeminiCLIStrategy: ProviderFetchStrategy, Sendable {
             throw ProviderFetchError.parseError("API key auth configured. Set GEMINI_API_KEY environment variable.")
         }
 
-        // Check if token is expired
-        let accessToken = credentials.accessToken
-        if let expiry = credentials.expiryDate, expiry < Date() {
-            throw ProviderFetchError.authenticationRequired(.gemini)
+        // The CLI's access token lasts an hour and the CLI only renews it while
+        // it runs, so renew it here when it has expired or is rejected.
+        let (accessToken, refreshed) = try await usableAccessToken(credentials, forceRefresh: false)
+        do {
+            return try await fetchUsage(accessToken: accessToken, credentials: credentials)
+        } catch ProviderFetchError.invalidCredentials(.gemini) where !refreshed && credentials.refreshToken != nil {
+            let (renewed, _) = try await usableAccessToken(credentials, forceRefresh: true)
+            return try await fetchUsage(accessToken: renewed, credentials: credentials)
         }
+    }
 
+    private func fetchUsage(accessToken: String, credentials: Credentials) async throws -> ProviderFetchResult {
         // First get project ID and tier from loadCodeAssist
         let codeAssistInfo = try await loadCodeAssist(accessToken: accessToken)
 
@@ -132,8 +156,39 @@ public struct GeminiCLIStrategy: ProviderFetchStrategy, Sendable {
         return buildResult(quotas: quotas, email: accountEmail, tier: codeAssistInfo.tier)
     }
 
+    /// An access token that has not expired: the CLI's own, one refreshed
+    /// earlier, or a newly refreshed one. Also says whether it was just refreshed.
+    private func usableAccessToken(_ credentials: Credentials, forceRefresh: Bool) async throws -> (String, Bool) {
+        let now = Date()
+        if !forceRefresh {
+            if credentials.expiryDate.map({ $0 > now.addingTimeInterval(60) }) ?? true {
+                return (credentials.accessToken, false)
+            }
+            if let refreshToken = credentials.refreshToken,
+               let cached = await tokenCache.token(for: refreshToken, now: now) {
+                return (cached, false)
+            }
+        }
+        guard let refreshToken = credentials.refreshToken, !refreshToken.isEmpty else {
+            throw ProviderFetchError.authenticationRequired(.gemini, message: GeminiTokenRefresh.signInAgain)
+        }
+        guard let client = oauthClient() else {
+            throw ProviderFetchError.authenticationRequired(
+                .gemini,
+                message: "Gemini sign-in expired and the Gemini CLI was not found to renew it. Run gemini in Terminal."
+            )
+        }
+        do {
+            let renewed = try await GeminiTokenRefresh.refresh(refreshToken: refreshToken, client: client, session: session, now: now)
+            await tokenCache.store(renewed.accessToken, expiresAt: renewed.expiresAt, for: refreshToken)
+            return (renewed.accessToken, true)
+        } catch {
+            await tokenCache.clear()
+            throw error
+        }
+    }
+
     private func loadCredentials() throws -> Credentials {
-        let home = FileManager.default.homeDirectoryForCurrentUser
         let credsPath = home.appendingPathComponent(Self.credentialsPath)
 
         guard FileManager.default.fileExists(atPath: credsPath.path) else {
@@ -164,7 +219,6 @@ public struct GeminiCLIStrategy: ProviderFetchStrategy, Sendable {
     }
 
     private func loadAuthType() -> String? {
-        let home = FileManager.default.homeDirectoryForCurrentUser
         let settingsPath = home.appendingPathComponent(Self.settingsPath)
 
         guard let data = try? Data(contentsOf: settingsPath),
@@ -179,7 +233,6 @@ public struct GeminiCLIStrategy: ProviderFetchStrategy, Sendable {
     }
 
     private func loadAccountEmail() -> String? {
-        let home = FileManager.default.homeDirectoryForCurrentUser
         let accountsPath = home.appendingPathComponent(Self.accountsPath)
 
         guard let data = try? Data(contentsOf: accountsPath),
@@ -210,7 +263,7 @@ public struct GeminiCLIStrategy: ProviderFetchStrategy, Sendable {
         request.httpBody = Data("{\"metadata\":{\"ideType\":\"GEMINI_CLI\",\"pluginType\":\"GEMINI\"}}".utf8)
         request.timeoutInterval = 10
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request)
 
         guard let http = response as? HTTPURLResponse else {
             throw ProviderFetchError.parseError("Invalid response")
@@ -268,7 +321,7 @@ public struct GeminiCLIStrategy: ProviderFetchStrategy, Sendable {
         }
         request.timeoutInterval = 10
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request)
 
         guard let http = response as? HTTPURLResponse else {
             throw ProviderFetchError.parseError("Invalid response")

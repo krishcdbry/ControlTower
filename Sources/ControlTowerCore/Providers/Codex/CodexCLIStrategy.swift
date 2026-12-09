@@ -7,17 +7,58 @@ public struct CodexCLIStrategy: ProviderFetchStrategy, Sendable {
 
     private static let usageURL = URL(string: "https://chatgpt.com/backend-api/wham/usage")!
     private let session: URLSession
+    private let refresher: CodexLoginRefreshing
+    private let refreshGate: CodexLoginRefreshGate
 
-    public init(session: URLSession = .shared) {
+    public init(
+        session: URLSession = .shared,
+        refresher: CodexLoginRefreshing = CodexAppServerLoginRefresher(),
+        refreshGate: CodexLoginRefreshGate = .shared
+    ) {
         self.session = session
+        self.refresher = refresher
+        self.refreshGate = refreshGate
     }
 
     public func isAvailable(_ context: ProviderFetchContext) async -> Bool {
-        (try? loadCredentials(environment: context.environment)) != nil
+        (try? Self.loadCredentials(environment: context.environment)) != nil
     }
 
     public func fetch(_ context: ProviderFetchContext) async throws -> ProviderFetchResult {
-        let credentials = try loadCredentials(environment: context.environment)
+        let environment = context.environment
+        var credentials = try Self.loadCredentials(environment: environment)
+
+        // Codex renews its login while it is in use. After a while without
+        // Codex the access token expires, so ask Codex to renew it first.
+        var refreshed = false
+        if credentials.expiresWithin(5 * 60) {
+            credentials = try await refreshLogin(replacing: credentials, environment: environment)
+            refreshed = true
+        }
+
+        do {
+            return try await requestUsage(credentials)
+        } catch is Unauthorized where !refreshed {
+            credentials = try await refreshLogin(replacing: credentials, environment: environment)
+            do {
+                return try await requestUsage(credentials)
+            } catch is Unauthorized {
+                throw ProviderFetchError.invalidCredentials(.codex)
+            }
+        } catch is Unauthorized {
+            throw ProviderFetchError.invalidCredentials(.codex)
+        }
+    }
+
+    public func shouldFallback(on error: Error, context: ProviderFetchContext) -> Bool {
+        if case ProviderFetchError.authenticationRequired = error { return false }
+        if case ProviderFetchError.invalidCredentials = error { return false }
+        return true
+    }
+
+    private struct Unauthorized: Error {}
+
+    private func requestUsage(_ credentials: Credentials) async throws -> ProviderFetchResult {
         var request = URLRequest(url: Self.usageURL)
         request.timeoutInterval = 30
         request.setValue("Bearer \(credentials.accessToken)", forHTTPHeaderField: "Authorization")
@@ -34,7 +75,9 @@ public struct CodexCLIStrategy: ProviderFetchStrategy, Sendable {
         switch http.statusCode {
         case 200...299:
             return try parseResponse(data)
-        case 401, 403:
+        case 401:
+            throw Unauthorized()
+        case 403:
             throw ProviderFetchError.invalidCredentials(.codex)
         case 429:
             throw ProviderFetchError.rateLimited(.codex, retryAfter: http.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init))
@@ -43,18 +86,40 @@ public struct CodexCLIStrategy: ProviderFetchStrategy, Sendable {
         }
     }
 
-    public func shouldFallback(on error: Error, context: ProviderFetchContext) -> Bool {
-        if case ProviderFetchError.authenticationRequired = error { return false }
-        if case ProviderFetchError.invalidCredentials = error { return false }
-        return true
+    /// Has Codex renew the login and returns the renewed credentials.
+    private func refreshLogin(replacing stale: Credentials, environment: [String: String]) async throws -> Credentials {
+        let refresher = self.refresher
+        let home = CodexPaths.home(environment: environment)
+        try await refreshGate.run {
+            // Another Codex process may have renewed it already.
+            if let current = try? Self.loadCredentials(environment: environment),
+               current.accessToken != stale.accessToken, !current.expiresWithin(5 * 60) {
+                return
+            }
+            try await refresher.refreshLogin(codexHome: home, environment: environment)
+            guard let renewed = try? Self.loadCredentials(environment: environment),
+                  renewed.accessToken != stale.accessToken else {
+                throw ProviderFetchError.authenticationRequired(.codex, message: CodexLogin.signInAgain)
+            }
+        }
+        let renewed = try Self.loadCredentials(environment: environment)
+        guard renewed.accessToken != stale.accessToken else {
+            throw ProviderFetchError.authenticationRequired(.codex, message: CodexLogin.signInAgain)
+        }
+        return renewed
     }
 
     private struct Credentials: Sendable {
         let accessToken: String
         let accountID: String?
+
+        func expiresWithin(_ interval: TimeInterval, now: Date = Date()) -> Bool {
+            guard let expiry = CodexLogin.expiry(ofJWT: accessToken) else { return false }
+            return expiry <= now.addingTimeInterval(interval)
+        }
     }
 
-    private func loadCredentials(environment: [String: String]) throws -> Credentials {
+    private static func loadCredentials(environment: [String: String]) throws -> Credentials {
         let authPath = CodexPaths.home(environment: environment).appendingPathComponent("auth.json")
         guard let data = try? Data(contentsOf: authPath),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
