@@ -34,19 +34,6 @@ public struct UsagePace: Sendable, Equatable {
     /// Seconds until reset
     public let secondsToReset: TimeInterval
 
-    /// Human-readable pace description
-    public var paceDescription: String {
-        let delta = Int(abs(deltaPercent).rounded())
-        switch stage {
-        case .onTrack:
-            return "On pace"
-        case .slightlyAhead, .ahead, .farAhead:
-            return "\(delta)% in deficit"
-        case .slightlyBehind, .behind, .farBehind:
-            return "\(delta)% in reserve"
-        }
-    }
-
     /// Human-readable ETA description
     public var etaDescription: String? {
         if willLastToReset { return "Lasts until reset" }
