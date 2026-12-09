@@ -102,7 +102,7 @@ enum TranscriptIngestor {
         }
 
         guard let timestamp = obj["timestamp"] as? String,
-              let hourStart = Self.hourEpoch(fromTimestamp: timestamp, cache: &hourCache) else {
+              let hourStart = Self.minuteEpoch(fromTimestamp: timestamp, cache: &hourCache) else {
             return
         }
 
@@ -175,20 +175,28 @@ enum TranscriptIngestor {
         return obj["cwd"] as? String
     }
 
-    /// Converts an ISO-8601 UTC timestamp ("2026-06-10T07:33:01.712Z") to an
-    /// hour-floored epoch using pure integer math, memoized per "yyyy-MM-ddTHH" prefix.
-    static func hourEpoch(fromTimestamp timestamp: String, cache: inout [String: Int64]) -> Int64? {
-        guard timestamp.count >= 13 else { return nil }
-        let prefix = String(timestamp.prefix(13))
+    /// Converts an ISO-8601 timestamp to a minute-floored epoch.
+    ///
+    /// Minute buckets keep local midnight intact in half-hour and quarter-hour
+    /// timezones (India is UTC+5:30, so its midnight falls at 18:30 UTC). UTC
+    /// hour buckets filed the first 30 minutes after midnight under the
+    /// previous day. UTC timestamps ("...Z") take a fast integer path, memoized
+    /// per minute; anything with a numeric offset is parsed in full.
+    static func minuteEpoch(fromTimestamp timestamp: String, cache: inout [String: Int64]) -> Int64? {
+        guard timestamp.hasSuffix("Z"), timestamp.count >= 17 else {
+            return Self.slowMinuteEpoch(timestamp, cache: &cache)
+        }
+        let prefix = String(timestamp.prefix(16))
         if let cached = cache[prefix] {
             return cached
         }
 
         let bytes = Array(prefix.utf8)
-        // Expected layout: yyyy-MM-ddTHH
-        guard bytes.count == 13, bytes[4] == UInt8(ascii: "-"), bytes[7] == UInt8(ascii: "-"),
-              bytes[10] == UInt8(ascii: "T") || bytes[10] == UInt8(ascii: " ") else {
-            return Self.slowHourEpoch(timestamp, cache: &cache, prefix: prefix)
+        // Expected layout: yyyy-MM-ddTHH:mm
+        guard bytes.count == 16, bytes[4] == UInt8(ascii: "-"), bytes[7] == UInt8(ascii: "-"),
+              bytes[10] == UInt8(ascii: "T") || bytes[10] == UInt8(ascii: " "),
+              bytes[13] == UInt8(ascii: ":") else {
+            return Self.slowMinuteEpoch(timestamp, cache: &cache)
         }
 
         func digit(_ index: Int) -> Int? {
@@ -200,25 +208,31 @@ enum TranscriptIngestor {
         guard let y1 = digit(0), let y2 = digit(1), let y3 = digit(2), let y4 = digit(3),
               let m1 = digit(5), let m2 = digit(6),
               let d1 = digit(8), let d2 = digit(9),
-              let h1 = digit(11), let h2 = digit(12) else {
-            return Self.slowHourEpoch(timestamp, cache: &cache, prefix: prefix)
+              let h1 = digit(11), let h2 = digit(12),
+              let n1 = digit(14), let n2 = digit(15) else {
+            return Self.slowMinuteEpoch(timestamp, cache: &cache)
         }
 
         let year = y1 * 1000 + y2 * 100 + y3 * 10 + y4
         let month = m1 * 10 + m2
         let day = d1 * 10 + d2
         let hour = h1 * 10 + h2
-        guard (1...12).contains(month), (1...31).contains(day), (0...23).contains(hour) else {
-            return Self.slowHourEpoch(timestamp, cache: &cache, prefix: prefix)
+        let minute = n1 * 10 + n2
+        guard (1...12).contains(month), (1...31).contains(day), (0...23).contains(hour), (0...59).contains(minute) else {
+            return Self.slowMinuteEpoch(timestamp, cache: &cache)
         }
 
-        let epoch = Int64(Self.daysFromCivil(year: year, month: month, day: day)) * 86400 + Int64(hour) * 3600
+        let epoch = Int64(Self.daysFromCivil(year: year, month: month, day: day)) * 86400
+            + Int64(hour) * 3600 + Int64(minute) * 60
         cache[prefix] = epoch
         return epoch
     }
 
-    /// Fallback for unusual timestamp formats (e.g. numeric offsets).
-    private static func slowHourEpoch(_ timestamp: String, cache: inout [String: Int64], prefix: String) -> Int64? {
+    /// Any other ISO-8601 form, including numeric offsets ("+05:30").
+    private static func slowMinuteEpoch(_ timestamp: String, cache: inout [String: Int64]) -> Int64? {
+        if let cached = cache[timestamp] {
+            return cached
+        }
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         var date = formatter.date(from: timestamp)
@@ -227,8 +241,8 @@ enum TranscriptIngestor {
             date = formatter.date(from: timestamp)
         }
         guard let parsed = date else { return nil }
-        let epoch = Int64(parsed.timeIntervalSince1970 / 3600) * 3600
-        cache[prefix] = epoch
+        let epoch = Int64(parsed.timeIntervalSince1970.rounded(.down)) / 60 * 60
+        cache[timestamp] = epoch
         return epoch
     }
 

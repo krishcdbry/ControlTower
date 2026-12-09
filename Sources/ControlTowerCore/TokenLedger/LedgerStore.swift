@@ -128,6 +128,18 @@ final class LedgerStore: Sendable {
             try db.execute(sql: "DELETE FROM file_cursor WHERE source LIKE 'codex%'")
         }
 
+        migrator.registerMigration("ledger_v6_claude_minute_buckets") { db in
+            // Claude usage moves from UTC hour buckets to minute buckets so
+            // local midnight in half-hour timezones lands on the right day.
+            // Transcripts still on disk are re-read from scratch; usage from
+            // transcripts already deleted (no cursor) keeps its hour buckets
+            // rather than being lost, and keeps its dedup keys.
+            let tracked = "SELECT path FROM file_cursor WHERE source NOT LIKE 'codex%'"
+            try db.execute(sql: "DELETE FROM usage_hours WHERE path IN (\(tracked))")
+            try db.execute(sql: "DELETE FROM dedup_keys WHERE path IN (\(tracked))")
+            try db.execute(sql: "DELETE FROM file_cursor WHERE source NOT LIKE 'codex%'")
+        }
+
         try migrator.migrate(self.dbQueue)
     }
 

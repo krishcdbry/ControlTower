@@ -5,6 +5,17 @@ All notable changes to Control Tower will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- Claude usage right after midnight lands on the right day in half-hour and
+  quarter-hour timezones (India, Nepal, parts of Australia, Newfoundland).
+  Usage was stored in UTC hour slots, so the first 30 minutes after midnight
+  counted toward the previous day and hourly charts were shifted; it is now
+  stored by the minute. Existing history is re-indexed once on first launch
+- Transcript timestamps with a numeric offset (+05:30) are converted instead
+  of being read as UTC
+
 ## [1.2.5] - 2026-12-09
 
 ### Fixed

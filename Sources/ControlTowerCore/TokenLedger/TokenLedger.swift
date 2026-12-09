@@ -460,7 +460,9 @@ public actor TokenLedger {
                 close()
             }
             if blockStart == nil {
-                blockStart = hour
+                // Usage is bucketed by minute; blocks still start on the UTC
+                // hour, like Anthropic's 5-hour session windows.
+                blockStart = hour - hour % 3600
             }
             totals.add(bucket.0)
             for (model, modelTotals) in bucket.1 {

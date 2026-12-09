@@ -132,9 +132,9 @@ struct TranscriptIngestorTests {
         #expect(entry.cacheWrite1hTokens == 0)
         #expect(entry.dedupKey == "msg_1:req_1")
 
-        // 2026-06-10T07 UTC
-        let expectedHour = Int64(TranscriptIngestor.daysFromCivil(year: 2026, month: 6, day: 10)) * 86400 + 7 * 3600
-        #expect(entry.hourStart == expectedHour)
+        // 2026-06-10T07:33 UTC, floored to the minute
+        let expectedMinute = Int64(TranscriptIngestor.daysFromCivil(year: 2026, month: 6, day: 10)) * 86400 + 7 * 3600 + 33 * 60
+        #expect(entry.hourStart == expectedMinute)
     }
 
     @Test("Incremental parse resumes from offset and carries partial lines")
