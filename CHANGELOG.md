@@ -5,6 +5,15 @@ All notable changes to Control Tower will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- Antigravity usage loads when its server only offers a plain http port.
+  Control Tower spoke https to that port and gave up after the secure
+  connection failed. Each port is now used with the scheme it serves, and on
+  older Antigravity versions the scheme that answered the first check is kept
+  for the usage requests
+
 ## [1.2.9] - 2026-12-09
 
 ### Fixed
