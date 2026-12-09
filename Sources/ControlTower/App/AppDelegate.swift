@@ -45,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let settings = self.settingsStore
         self.usageStore.enabledProviders = { settings.enabledProviders }
+        self.usageStore.refreshInterval = { settings.refreshInterval }
         self.usageStore.alertSettings = {
             var thresholds: Set<Int> = []
             if settings.notifyAt80 { thresholds.insert(80) }
@@ -390,6 +391,19 @@ final class UsageStore {
     /// still show how much of the previous window was used. Saved across launches.
     private(set) var windowPeaks: WindowPeakTracker = UsageStore.loadWindowPeaks()
 
+    /// The refresh interval, to judge when a reading is out of date.
+    @ObservationIgnored var refreshInterval: @MainActor () -> TimeInterval = { 300 }
+
+    /// Whether a provider's last reading is current. Nil when there is none.
+    func freshness(for provider: ProviderID, now: Date = Date()) -> UsageFreshness? {
+        guard let snapshot = self.snapshots[provider] else { return nil }
+        return snapshot.freshness(
+            now: now,
+            refreshError: self.errors[provider],
+            staleAfter: UsageFreshness.staleAfter(refreshInterval: self.refreshInterval())
+        )
+    }
+
     /// Which alerts to send; set by AppDelegate from the settings.
     @ObservationIgnored var alertSettings: @MainActor () -> UsageAlertSettings = { UsageAlertSettings() }
     @ObservationIgnored private var alertTracker: UsageAlertTracker = UsageStore.loadAlertTracker()
@@ -484,6 +498,7 @@ final class UsageStore {
             let started = Date()
             let results = await ProviderService.shared.fetchAll(providers: providers, context: context)
             var alerts: [UsageAlert] = []
+            var anySucceeded = false
             Self.logger.info("Refreshed \(providers.count) providers in \(String(format: "%.1f", Date().timeIntervalSince(started)))s (user: \(userInitiated))")
 
             for (provider, outcome) in results {
@@ -493,6 +508,7 @@ final class UsageStore {
                     self.snapshots[provider] = result.usage
                     self.windowPeaks.observe(result.usage)
                     alerts += self.alertTracker.evaluate(result.usage, settings: self.alertSettings())
+                    anySucceeded = true
                     self.errors.removeValue(forKey: provider)
 
                     // Record to database for analytics
@@ -507,11 +523,17 @@ final class UsageStore {
                 }
             }
             UsageNotifier.shared.deliver(alerts)
+            // "Updated ..." must not move when every provider failed.
+            if anySucceeded {
+                self.lastRefresh = Date()
+            }
         }
 
         self.saveWindowPeaks()
         self.saveAlertTracker()
-        self.lastRefresh = Date()
+        if self.useMockData {
+            self.lastRefresh = Date()
+        }
         self.isRefreshing = false
 
         if self.pendingUserRefresh {
