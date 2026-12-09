@@ -130,34 +130,6 @@ public struct RateWindow: Sendable, Equatable, Codable {
         self.label = label
     }
 
-    /// Formatted token usage string (e.g., "45.2K / 100K").
-    public var tokenUsageString: String? {
-        guard let used = usedTokens else { return nil }
-        let usedStr = Self.formatTokenCount(used)
-        if let limit = limitTokens {
-            return "\(usedStr) / \(Self.formatTokenCount(limit))"
-        }
-        return usedStr
-    }
-
-    /// Formatted message usage string.
-    public var messageUsageString: String? {
-        guard let used = usedMessages else { return nil }
-        if let limit = limitMessages {
-            return "\(used) / \(limit)"
-        }
-        return "\(used)"
-    }
-
-    private static func formatTokenCount(_ count: Int) -> String {
-        if count >= 1_000_000 {
-            return String(format: "%.1fM", Double(count) / 1_000_000)
-        } else if count >= 1_000 {
-            return String(format: "%.1fK", Double(count) / 1_000)
-        }
-        return "\(count)"
-    }
-
     /// Returns a human-readable time until reset.
     public func timeUntilReset(from now: Date = Date()) -> String? {
         guard let resetsAt else { return nil }

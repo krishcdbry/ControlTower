@@ -19,6 +19,7 @@ struct PremiumDashboardView: View {
     @State private var isLoadingCost = false
     @State private var selectedHeatDay: String?
     @State private var heatDayDetail: LedgerDayDetail?
+    private let updateMonitor = InstalledUpdateMonitor.shared
 
     private var enabledProviders: [ProviderID] {
         ProviderID.allCases.filter { settingsStore.enabledProviders.contains($0) }
@@ -34,6 +35,11 @@ struct PremiumDashboardView: View {
                 // Header
                 headerSection
                     .padding(.horizontal, 16)
+
+                if let version = updateMonitor.pendingVersion {
+                    updateBanner(version)
+                        .padding(.horizontal, 16)
+                }
 
                 // Main content - scrollable
                 ScrollView(.vertical, showsIndicators: false) {
@@ -163,6 +169,37 @@ struct PremiumDashboardView: View {
                     .font(.system(size: 24, weight: .medium))
                     .foregroundStyle(overallStatusColor)
             }
+        }
+    }
+
+    /// Shown when a newer build was installed while this one kept running.
+    private func updateBanner(_ version: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "arrow.down.app.fill")
+                .font(.system(size: 16))
+                .foregroundStyle(.cyan)
+
+            Text("Version \(version) is installed. Restart to use it.")
+                .font(.system(size: 12))
+                .foregroundStyle(.white.opacity(0.85))
+                .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 8)
+
+            Button("Restart") {
+                updateMonitor.relaunch()
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+        }
+        .padding(10)
+        .background {
+            RoundedRectangle(cornerRadius: 10)
+                .fill(.cyan.opacity(0.12))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10)
+                        .stroke(.cyan.opacity(0.3), lineWidth: 1)
+                }
         }
     }
 
@@ -1098,137 +1135,6 @@ struct CleanCostRow: View {
     }
 }
 
-// MARK: - Glass Cost Info Row
-
-struct GlassCostInfoRow: View {
-    let cost: ProviderCostInfo
-
-    var body: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Cost")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.8))
-
-                if let daily = cost.dailyCostUSD {
-                    Text(String(format: "$%.2f today", daily))
-                        .font(.system(size: 10))
-                        .foregroundStyle(.white.opacity(0.5))
-                }
-            }
-
-            Spacer()
-
-            if let monthly = cost.monthlyCostUSD {
-                Text(String(format: "$%.2f", monthly))
-                    .font(.system(size: 18, weight: .bold, design: .rounded))
-                    .foregroundStyle(.green)
-            }
-
-            if let credits = cost.remainingCredits, let total = cost.totalCredits {
-                Text(String(format: "$%.0f / $%.0f", credits, total))
-                    .font(.system(size: 13, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.7))
-            }
-        }
-        .padding(12)
-        .background {
-            RoundedRectangle(cornerRadius: 10)
-                .fill(.green.opacity(0.1))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 10)
-                        .stroke(.green.opacity(0.2), lineWidth: 1)
-                }
-        }
-    }
-}
-
-// MARK: - Glass Usage Row
-
-struct GlassUsageRow: View {
-    let label: String
-    let percent: Double
-    let resetTime: String?
-    let tokenInfo: String?
-    var messageInfo: String? = nil
-
-    private var usageColor: Color {
-        if percent >= 95 { return .red }
-        if percent >= 80 { return .orange }
-        if percent >= 50 { return .yellow }
-        return Color(red: 0.3, green: 0.85, blue: 0.5)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(label)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
-
-                Spacer()
-
-                Text("\(Int(percent))%")
-                    .font(.system(size: 15, weight: .bold, design: .rounded))
-                    .foregroundStyle(usageColor)
-            }
-
-            // Progress bar - full width
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(.white.opacity(0.15))
-
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(
-                            LinearGradient(
-                                colors: [usageColor, usageColor.opacity(0.7)],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
-                        .frame(width: geo.size.width * min(1, percent / 100))
-                }
-            }
-            .frame(height: 8)
-
-            // Info row
-            HStack {
-                if let tokenInfo {
-                    Text(tokenInfo)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.6))
-                }
-
-                if let messageInfo {
-                    Text("•")
-                        .foregroundStyle(.white.opacity(0.3))
-                    Text(messageInfo)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.6))
-                }
-
-                Spacer()
-
-                if let resetTime {
-                    HStack(spacing: 4) {
-                        Image(systemName: "clock")
-                            .font(.system(size: 9))
-                        Text(resetTime)
-                            .font(.system(size: 11))
-                    }
-                    .foregroundStyle(.white.opacity(0.5))
-                }
-            }
-        }
-        .padding(14)
-        .background {
-            RoundedRectangle(cornerRadius: 12)
-                .fill(Color(red: 0.08, green: 0.06, blue: 0.18))
-        }
-    }
-}
-
 // MARK: - Glass Plan Badge
 
 struct GlassPlanBadge: View {
@@ -1331,112 +1237,6 @@ struct GlassSetupCard: View {
                         .stroke(.cyan.opacity(0.2), lineWidth: 1)
                 }
         }
-    }
-}
-
-// MARK: - Glass Token Usage Card
-
-struct GlassTokenUsageCard: View {
-    let costSnapshot: ClaudeCostScanner.CostSnapshot
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            // Header
-            HStack(spacing: 8) {
-                Image(systemName: "number.square.fill")
-                    .font(.system(size: 14))
-                    .foregroundStyle(.blue)
-
-                Text("Token Usage")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(.white)
-
-                Spacer()
-            }
-
-            // Token stats in 3 columns
-            HStack(spacing: 10) {
-                GlassTokenStatBox(
-                    title: "Today",
-                    tokens: costSnapshot.todayTokens,
-                    cost: costSnapshot.todayCostUSD,
-                    color: .blue
-                )
-
-                GlassTokenStatBox(
-                    title: "7 Days",
-                    tokens: costSnapshot.last7DaysTokens,
-                    cost: costSnapshot.last7DaysCostUSD,
-                    color: .purple
-                )
-
-                GlassTokenStatBox(
-                    title: "30 Days",
-                    tokens: costSnapshot.last30DaysTokens,
-                    cost: costSnapshot.last30DaysCostUSD,
-                    color: .orange
-                )
-            }
-        }
-        .padding(18)
-        .background {
-            RoundedRectangle(cornerRadius: 16)
-                .fill(Color(red: 0.10, green: 0.08, blue: 0.22))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 16)
-                        .stroke(.white.opacity(0.12), lineWidth: 1)
-                }
-        }
-    }
-}
-
-struct GlassTokenStatBox: View {
-    let title: String
-    let tokens: Int
-    let cost: Double
-    let color: Color
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title.uppercased())
-                .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(.white.opacity(0.5))
-                .tracking(0.5)
-
-            Text(formatTokens(tokens))
-                .font(.system(size: 18, weight: .bold, design: .rounded))
-                .foregroundStyle(color)
-
-            HStack(spacing: 3) {
-                Image(systemName: "dollarsign.circle.fill")
-                    .font(.system(size: 9))
-                    .foregroundStyle(.green.opacity(0.8))
-                Text(String(format: "$%.2f", cost))
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.green)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background {
-            RoundedRectangle(cornerRadius: 10)
-                .fill(color.opacity(0.1))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 10)
-                        .stroke(color.opacity(0.2), lineWidth: 1)
-                }
-        }
-    }
-
-    private func formatTokens(_ count: Int) -> String {
-        if count >= 1_000_000_000 {
-            return String(format: "%.1fB", Double(count) / 1_000_000_000)
-        } else if count >= 1_000_000 {
-            return String(format: "%.1fM", Double(count) / 1_000_000)
-        } else if count >= 1_000 {
-            return String(format: "%.0fK", Double(count) / 1_000)
-        }
-        return "\(count)"
     }
 }
 
@@ -1598,108 +1398,6 @@ struct GlassCostChartCard: View {
             return String(format: "%.0fK", Double(count) / 1_000)
         }
         return "\(count)"
-    }
-}
-
-// MARK: - Glass Usage Pace Card
-
-struct GlassUsagePaceCard: View {
-    let pace: UsagePace
-
-    private var stageColor: Color {
-        switch pace.stage {
-        case .farAhead: return .red
-        case .ahead: return .orange
-        case .slightlyAhead: return .yellow
-        case .onTrack: return Color(red: 0.3, green: 0.85, blue: 0.5)
-        case .slightlyBehind: return .green
-        case .behind: return .blue
-        case .farBehind: return .cyan
-        }
-    }
-
-    private var stageIcon: String {
-        switch pace.stage {
-        case .farAhead, .ahead, .slightlyAhead:
-            return "exclamationmark.triangle.fill"
-        case .onTrack:
-            return "checkmark.circle.fill"
-        case .slightlyBehind, .behind, .farBehind:
-            return "leaf.fill"
-        }
-    }
-
-    var body: some View {
-        HStack(spacing: 14) {
-            // Icon
-            ZStack {
-                Circle()
-                    .fill(stageColor.opacity(0.2))
-                    .frame(width: 44, height: 44)
-
-                Image(systemName: stageIcon)
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(stageColor)
-            }
-
-            // Info
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    Text("Weekly Pace")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
-
-                    Text(pace.paceDescription)
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Capsule().fill(stageColor.gradient))
-                }
-
-                if let eta = pace.etaDescription {
-                    Text(eta)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.6))
-                }
-            }
-
-            Spacer()
-
-            // Visual comparison
-            VStack(alignment: .trailing, spacing: 4) {
-                HStack(spacing: 4) {
-                    Text("Expected")
-                        .font(.system(size: 9))
-                        .foregroundStyle(.white.opacity(0.4))
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(.white.opacity(0.3))
-                        .frame(width: 40 * pace.expectedUsedPercent / 100, height: 4)
-                }
-
-                HStack(spacing: 4) {
-                    Text("Actual")
-                        .font(.system(size: 9))
-                        .foregroundStyle(.white.opacity(0.4))
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(stageColor.gradient)
-                        .frame(width: min(40, 40 * pace.actualUsedPercent / 100), height: 4)
-                }
-
-                Text("\(Int(pace.actualUsedPercent))% used")
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.5))
-            }
-        }
-        .padding(18)
-        .background {
-            RoundedRectangle(cornerRadius: 16)
-                .fill(Color(red: 0.10, green: 0.08, blue: 0.22))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 16)
-                        .stroke(stageColor.opacity(0.3), lineWidth: 1)
-                }
-        }
     }
 }
 
