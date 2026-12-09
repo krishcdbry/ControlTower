@@ -127,9 +127,11 @@ public actor CodexLedger {
         var cursors = try store.allCursors()
         let isInitialScan = cursors.isEmpty
 
-        // Removing or rewriting the owner of a dedup key requires replaying
-        // retained files so copied history still has exactly one owner.
-        if !Set(cursors.keys).isSubset(of: paths) || files.contains(where: {
+        // Rewriting the owner of a dedup key requires replaying retained files
+        // so copied history still has exactly one owner. A file that merely
+        // disappeared keeps its usage and keys (see forgetMissingFiles), so it
+        // needs no replay.
+        if files.contains(where: {
             guard let cursor = cursors[$0.url.path] else { return false }
             return $0.size < cursor.offset || ($0.size == cursor.size && $0.mtime != cursor.mtime)
         }) {
@@ -205,7 +207,7 @@ public actor CodexLedger {
 
         }
 
-        try store.purgeMissingFiles(existingPaths: existingPaths)
+        try store.forgetMissingFiles(existingPaths: existingPaths)
 
         return LedgerScanStats(
             filesSeen: filesSeen,

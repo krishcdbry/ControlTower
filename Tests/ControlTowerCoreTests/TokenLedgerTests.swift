@@ -303,17 +303,49 @@ struct LedgerStoreTests {
         #expect(accepted == 1)
     }
 
-    @Test("Purge removes records for deleted files")
-    func purgeMissing() throws {
+    @Test("Deleted transcripts keep their usage; only the cursor is dropped")
+    func deletedFilesKeepHistory() throws {
         let store = try makeStore()
         try store.commit(
             path: "/gone.jsonl", source: "code", project: "",
             entries: [entry(key: "m1:r1")],
             size: 10, mtime: 1, offset: 10
         )
-        try store.purgeMissingFiles(existingPaths: [])
-        #expect(try store.hourRows(since: 0).isEmpty)
+        // Claude Code's 30-day cleanup deleted the transcript.
+        try store.forgetMissingFiles(existingPaths: [])
         #expect(try store.allCursors().isEmpty)
+        #expect(try store.hourRows(since: 0).reduce(0) { $0 + $1.inputTokens } == 10)
+    }
+
+    @Test("Messages copied into a resumed session stay counted once after the original is deleted")
+    func resumedCopyAfterDeletion() throws {
+        let store = try makeStore()
+        // The original session, then a resumed one that replays m1 and adds m2.
+        try store.commit(
+            path: "/original.jsonl", source: "code", project: "",
+            entries: [entry(key: "m1:r1")],
+            size: 10, mtime: 1, offset: 10
+        )
+        try store.commit(
+            path: "/resumed.jsonl", source: "code", project: "",
+            entries: [entry(key: "m1:r1"), entry(key: "m2:r2")],
+            size: 20, mtime: 1, offset: 20
+        )
+        try store.forgetMissingFiles(existingPaths: ["/resumed.jsonl"])
+
+        // Before the fix m1 vanished: its row went with the original, and the
+        // resumed copy had been skipped as a duplicate.
+        #expect(try store.hourRows(since: 0).reduce(0) { $0 + $1.inputTokens } == 20)
+
+        // A later re-read of the resumed file still does not count m1 twice.
+        try store.resetFile(path: "/resumed.jsonl")
+        let accepted = try store.commit(
+            path: "/resumed.jsonl", source: "code", project: "",
+            entries: [entry(key: "m1:r1"), entry(key: "m2:r2")],
+            size: 20, mtime: 2, offset: 20
+        )
+        #expect(accepted == 1)
+        #expect(try store.hourRows(since: 0).reduce(0) { $0 + $1.inputTokens } == 20)
     }
 }
 

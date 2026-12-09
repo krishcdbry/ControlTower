@@ -91,6 +91,20 @@ struct CodexIntegrationTests {
         #expect(removed.days == first.days)
     }
 
+    @Test("A deleted session with no copies keeps its usage")
+    func deletedSessionKeepsHistory() async throws {
+        let fixture = try CodexFixture()
+        defer { fixture.remove() }
+        let url = try fixture.write(CodexFixture.context() + CodexFixture.record())
+        let ledger = fixture.ledger()
+        let first = await ledger.snapshot(forceScan: true)
+        #expect(first.days.reduce(0) { $0 + $1.totalTokens } == 110)
+
+        try FileManager.default.removeItem(at: url)
+        let afterDelete = await ledger.snapshot(forceScan: true)
+        #expect(afterDelete.days == first.days)
+    }
+
     @Test("Legacy fork history is deduplicated globally")
     func legacyFork() async throws {
         let fixture = try CodexFixture()
