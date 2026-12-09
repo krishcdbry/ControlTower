@@ -218,6 +218,7 @@ final class StatusItemController: NSObject {
 
     private func showPopover() {
         guard let button = statusItem.button else { return }
+        InstalledUpdateMonitor.shared.check()
 
         // Reuse the popover; data flows from the observable stores, so the
         // content stays current without rebuilding the view hierarchy.

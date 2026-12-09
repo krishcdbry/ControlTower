@@ -853,6 +853,13 @@ struct NotificationToggle: View {
 }
 
 struct AboutPane: View {
+    private let updateMonitor = InstalledUpdateMonitor.shared
+
+    private var versionText: String {
+        guard let build = updateMonitor.runningBuild else { return "Version \(updateMonitor.runningVersion)" }
+        return "Version \(updateMonitor.runningVersion) (\(build))"
+    }
+
     var body: some View {
         VStack(spacing: 16) {
             Spacer()
@@ -893,10 +900,22 @@ struct AboutPane: View {
                     .foregroundStyle(.secondary)
             }
 
-            Text("Version \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev")")
+            Text(versionText)
                 .font(.caption)
                 .foregroundStyle(.tertiary)
                 .padding(.top, 4)
+
+            if let pending = updateMonitor.pendingVersion {
+                VStack(spacing: 6) {
+                    Text("Version \(pending) is installed. Restart to use it.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("Restart Control Tower") {
+                        updateMonitor.relaunch()
+                    }
+                    .controlSize(.small)
+                }
+            }
 
             Spacer()
 
@@ -931,6 +950,7 @@ struct AboutPane: View {
         }
         .padding()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear { updateMonitor.check() }
     }
 }
 

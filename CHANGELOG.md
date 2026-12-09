@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- After `brew upgrade` the app kept running the old version, so Settings showed
+  the old version number until it was quit. The popover and Settings > About
+  now notice a newer build on disk and offer a Restart button. About also shows
+  the build number
+
 ### Removed
 - Unused screens left over from earlier designs (the old dashboard, the old
   popover, two chart views and several cards nothing displayed). No visible

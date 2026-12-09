@@ -19,6 +19,7 @@ struct PremiumDashboardView: View {
     @State private var isLoadingCost = false
     @State private var selectedHeatDay: String?
     @State private var heatDayDetail: LedgerDayDetail?
+    private let updateMonitor = InstalledUpdateMonitor.shared
 
     private var enabledProviders: [ProviderID] {
         ProviderID.allCases.filter { settingsStore.enabledProviders.contains($0) }
@@ -34,6 +35,11 @@ struct PremiumDashboardView: View {
                 // Header
                 headerSection
                     .padding(.horizontal, 16)
+
+                if let version = updateMonitor.pendingVersion {
+                    updateBanner(version)
+                        .padding(.horizontal, 16)
+                }
 
                 // Main content - scrollable
                 ScrollView(.vertical, showsIndicators: false) {
@@ -163,6 +169,37 @@ struct PremiumDashboardView: View {
                     .font(.system(size: 24, weight: .medium))
                     .foregroundStyle(overallStatusColor)
             }
+        }
+    }
+
+    /// Shown when a newer build was installed while this one kept running.
+    private func updateBanner(_ version: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "arrow.down.app.fill")
+                .font(.system(size: 16))
+                .foregroundStyle(.cyan)
+
+            Text("Version \(version) is installed. Restart to use it.")
+                .font(.system(size: 12))
+                .foregroundStyle(.white.opacity(0.85))
+                .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 8)
+
+            Button("Restart") {
+                updateMonitor.relaunch()
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+        }
+        .padding(10)
+        .background {
+            RoundedRectangle(cornerRadius: 10)
+                .fill(.cyan.opacity(0.12))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10)
+                        .stroke(.cyan.opacity(0.3), lineWidth: 1)
+                }
         }
     }
 
