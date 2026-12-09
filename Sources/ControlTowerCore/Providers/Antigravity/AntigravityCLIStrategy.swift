@@ -11,10 +11,20 @@ public struct AntigravityCLIStrategy: ProviderFetchStrategy, Sendable {
     private static let commandModelConfigPath = "/exa.language_server_pb.LanguageServerService/GetCommandModelConfigs"
     private static let unleashPath = "/exa.language_server_pb.LanguageServerService/GetUnleashData"
 
-    public init() {}
+    /// Where Antigravity 2.x writes its discovery files; tests point it elsewhere.
+    private let daemonDirectory: URL
+
+    public init() {
+        self.init(daemonDirectory: FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".gemini/antigravity/daemon", isDirectory: true))
+    }
+
+    init(daemonDirectory: URL) {
+        self.daemonDirectory = daemonDirectory
+    }
 
     public func isAvailable(_ context: ProviderFetchContext) async -> Bool {
-        if Self.discoverDaemon() != nil { return true }
+        if Self.discoverDaemon(in: daemonDirectory) != nil { return true }
         // Older versions: look for the language server process.
         do {
             let env = ProcessInfo.processInfo.environment
@@ -33,16 +43,15 @@ public struct AntigravityCLIStrategy: ProviderFetchStrategy, Sendable {
 
     public func fetch(_ context: ProviderFetchContext) async throws -> ProviderFetchResult {
         let context: RequestContext
-        if let discovered = Self.discoverDaemon() {
+        if let discovered = Self.discoverDaemon(in: daemonDirectory) {
             context = discovered
         } else {
             // Older versions put the token and ports on the command line.
             let processInfo = try await Self.detectProcessInfo()
             let ports = try await Self.listeningPorts(pid: processInfo.pid)
-            let connectPort = try await Self.findWorkingPort(ports: ports, csrfToken: processInfo.csrfToken)
+            let working = try await Self.findWorkingEndpoint(ports: ports, csrfToken: processInfo.csrfToken)
             context = RequestContext(
-                httpsPort: connectPort,
-                httpPort: processInfo.extensionPort,
+                endpoints: Self.legacyEndpoints(working: working, extensionPort: processInfo.extensionPort),
                 csrfToken: processInfo.csrfToken
             )
         }
@@ -83,9 +92,8 @@ public struct AntigravityCLIStrategy: ProviderFetchStrategy, Sendable {
     /// Antigravity 2.x runs `Antigravity.app/Contents/Resources/bin/language_server`
     /// and no longer puts its CSRF token on the command line. It writes the
     /// token and ports to `~/.gemini/antigravity/daemon/hub_<port>.json` instead.
-    private static func discoverDaemon() -> RequestContext? {
+    private static func discoverDaemon(in dir: URL) -> RequestContext? {
         let fm = FileManager.default
-        let dir = fm.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/antigravity/daemon", isDirectory: true)
         guard let files = try? fm.contentsOfDirectory(
             at: dir,
             includingPropertiesForKeys: [.contentModificationDateKey]
@@ -100,14 +108,32 @@ public struct AntigravityCLIStrategy: ProviderFetchStrategy, Sendable {
             }
         for file in newestFirst {
             guard let data = try? Data(contentsOf: file),
-                  let info = try? JSONDecoder().decode(DaemonInfo.self, from: data),
-                  !info.csrfToken.isEmpty,
-                  let port = info.httpsPort ?? info.httpPort else { continue }
-            // Skip files left behind by a server that has exited.
-            guard kill(pid_t(info.pid), 0) == 0 || errno == EPERM else { continue }
-            return RequestContext(httpsPort: port, httpPort: info.httpPort, csrfToken: info.csrfToken)
+                  let context = daemonContext(from: data, isRunning: isProcessRunning) else { continue }
+            return context
         }
         return nil
+    }
+
+    static func daemonContext(from data: Data, isRunning: (Int) -> Bool) -> RequestContext? {
+        guard let info = try? JSONDecoder().decode(DaemonInfo.self, from: data),
+              !info.csrfToken.isEmpty else { return nil }
+        let endpoints = daemonEndpoints(httpsPort: info.httpsPort, httpPort: info.httpPort)
+        // Skip files left behind by a server that has exited.
+        guard !endpoints.isEmpty, isRunning(info.pid) else { return nil }
+        return RequestContext(endpoints: endpoints, csrfToken: info.csrfToken)
+    }
+
+    /// The server answers https only on httpsPort and plain http only on
+    /// httpPort, so each port keeps its own scheme.
+    static func daemonEndpoints(httpsPort: Int?, httpPort: Int?) -> [Endpoint] {
+        var endpoints: [Endpoint] = []
+        if let httpsPort { endpoints.append(Endpoint(scheme: .https, port: httpsPort)) }
+        if let httpPort { endpoints.append(Endpoint(scheme: .http, port: httpPort)) }
+        return endpoints
+    }
+
+    private static func isProcessRunning(_ pid: Int) -> Bool {
+        kill(pid_t(pid), 0) == 0 || errno == EPERM
     }
 
     // MARK: - Process Detection
@@ -221,48 +247,46 @@ public struct AntigravityCLIStrategy: ProviderFetchStrategy, Sendable {
         return ports.sorted()
     }
 
-    private static func findWorkingPort(ports: [Int], csrfToken: String) async throws -> Int {
-        // Try each port with GetUserStatus to find a working one
-        for port in ports {
-            let ok = await testPortConnectivity(port: port, csrfToken: csrfToken)
-            if ok { return port }
+    /// Tries every listening port with https, then http, using GetUserStatus,
+    /// and returns the port together with the scheme it answered on.
+    private static func findWorkingEndpoint(ports: [Int], csrfToken: String) async throws -> Endpoint {
+        let candidates = probeEndpoints(ports: ports)
+        do {
+            return try await firstAnswer(from: candidates) { endpoint in
+                try await sendRequest(to: endpoint, path: getUserStatusPath, body: defaultRequestBody(), csrfToken: csrfToken)
+            }.endpoint
+        } catch {
+            throw AntigravityError.portDetectionFailed("no working API port found")
         }
-        throw AntigravityError.portDetectionFailed("no working API port found")
     }
 
-    private static func testPortConnectivity(port: Int, csrfToken: String) async -> Bool {
-        // Test with GetUserStatus which is more reliable than GetUnleashData
-        do {
-            _ = try await sendRequest(
-                scheme: "https",
-                port: port,
-                path: getUserStatusPath,
-                body: defaultRequestBody(),
-                csrfToken: csrfToken
-            )
-            return true
-        } catch {
-            // Also try HTTP as fallback
-            do {
-                _ = try await sendRequest(
-                    scheme: "http",
-                    port: port,
-                    path: getUserStatusPath,
-                    body: defaultRequestBody(),
-                    csrfToken: csrfToken
-                )
-                return true
-            } catch {
-                return false
-            }
-        }
+    static func probeEndpoints(ports: [Int]) -> [Endpoint] {
+        ports.flatMap { [Endpoint(scheme: .https, port: $0), Endpoint(scheme: .http, port: $0)] }
+    }
+
+    /// The endpoint that answered the probe, in the scheme it answered on,
+    /// then the extension server port over plain http.
+    static func legacyEndpoints(working: Endpoint, extensionPort: Int?) -> [Endpoint] {
+        guard let extensionPort, extensionPort != working.port else { return [working] }
+        return [working, Endpoint(scheme: .http, port: extensionPort)]
     }
 
     // MARK: - HTTP Requests
 
-    private struct RequestContext: Sendable {
-        let httpsPort: Int
-        let httpPort: Int?
+    struct Endpoint: Sendable, Equatable, CustomStringConvertible {
+        enum Scheme: String, Sendable {
+            case https, http
+        }
+
+        let scheme: Scheme
+        let port: Int
+
+        var description: String { "\(scheme.rawValue)://127.0.0.1:\(port)" }
+    }
+
+    struct RequestContext: Sendable {
+        /// Tried in order until one answers.
+        let endpoints: [Endpoint]
         let csrfToken: String
     }
 
@@ -296,18 +320,30 @@ public struct AntigravityCLIStrategy: ProviderFetchStrategy, Sendable {
     }
 
     private static func makeRequest(path: String, body: [String: Any], context: RequestContext) async throws -> Data {
-        // Try HTTPS first
-        do {
-            return try await sendRequest(scheme: "https", port: context.httpsPort, path: path, body: body, csrfToken: context.csrfToken)
-        } catch {
-            // Fall back to HTTP if available
-            guard let httpPort = context.httpPort, httpPort != context.httpsPort else { throw error }
-            return try await sendRequest(scheme: "http", port: httpPort, path: path, body: body, csrfToken: context.csrfToken)
-        }
+        try await firstAnswer(from: context.endpoints) { endpoint in
+            try await sendRequest(to: endpoint, path: path, body: body, csrfToken: context.csrfToken)
+        }.data
     }
 
-    private static func sendRequest(scheme: String, port: Int, path: String, body: [String: Any], csrfToken: String) async throws -> Data {
-        guard let url = URL(string: "\(scheme)://127.0.0.1:\(port)\(path)") else {
+    /// Sends to each endpoint in order and returns the first answer, or the
+    /// last endpoint's error when none answers.
+    static func firstAnswer(
+        from endpoints: [Endpoint],
+        send: (Endpoint) async throws -> Data
+    ) async throws -> (endpoint: Endpoint, data: Data) {
+        var lastError: Error = AntigravityError.portDetectionFailed("no API port found")
+        for endpoint in endpoints {
+            do {
+                return (endpoint, try await send(endpoint))
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError
+    }
+
+    private static func sendRequest(to endpoint: Endpoint, path: String, body: [String: Any], csrfToken: String) async throws -> Data {
+        guard let url = URL(string: "\(endpoint)\(path)") else {
             throw AntigravityError.apiError("Invalid URL")
         }
 
