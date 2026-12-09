@@ -93,7 +93,7 @@ final class StatusItemController: NSObject {
         var highestUsage: Double = 0
         for provider in settingsStore.enabledProviders {
             if let snapshot = usageStore.snapshots[provider] {
-                highestUsage = max(highestUsage, snapshot.highestUsagePercent)
+                highestUsage = max(highestUsage, snapshot.currentHighestUsagePercent() ?? 0)
             }
         }
 
@@ -163,10 +163,12 @@ final class StatusItemController: NSObject {
 
         for provider in settingsStore.enabledProviders.sorted(by: { $0.rawValue < $1.rawValue }) {
             if let snapshot = usageStore.snapshots[provider], snapshot.hasUsageWindows {
-                let usage = Int(snapshot.highestUsagePercent)
-                lines.append("\(provider.displayName): \(usage)%")
+                let usage = snapshot.currentHighestUsagePercent().map { "\(Int($0))%" } ?? "reset"
+                let stale = usageStore.freshness(for: provider)?.isLive == false
+                    ? " (out of date, \(UsageAge.describe(snapshot.updatedAt)))" : ""
+                lines.append("\(provider.displayName): \(usage)\(stale)")
             } else if usageStore.snapshots[provider] != nil {
-                lines.append("\(provider.displayName): Usage unavailable")
+                lines.append("\(provider.displayName): No limits reported")
             } else if usageStore.errors[provider] != nil {
                 lines.append("\(provider.displayName): Error")
             }

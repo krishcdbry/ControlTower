@@ -233,7 +233,11 @@ struct ProviderCard: View {
     }
 
     private var status: ProviderConnectionStatus {
-        if let _ = self.snapshot {
+        if self.snapshot != nil {
+            if case let .outOfDate(since, reason) = self.usageStore.freshness(for: self.provider) {
+                let age = "Last updated \(UsageAge.describe(since))."
+                return .outOfDate(reason.map { "\(age) \($0)" } ?? age)
+            }
             return .connected
         } else if let error = self.error {
             if error.contains("authentication") || error.contains("credentials") || error.contains("session") {
@@ -349,6 +353,20 @@ struct ProviderCard: View {
             .padding(.vertical, 4)
             .background(Color.green.opacity(0.1))
             .clipShape(Capsule())
+
+        case let .outOfDate(detail):
+            HStack(spacing: 4) {
+                Image(systemName: "clock.badge.exclamationmark")
+                    .font(.caption)
+                Text("Out of date")
+                    .font(.caption)
+            }
+            .foregroundStyle(.orange)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(Color.orange.opacity(0.1))
+            .clipShape(Capsule())
+            .help(detail)
 
         case .needsSetup:
             HStack(spacing: 4) {
@@ -585,6 +603,8 @@ struct ProviderCard: View {
 
 private enum ProviderConnectionStatus {
     case connected
+    /// Has an earlier reading, but the latest refresh failed or it is old.
+    case outOfDate(String)
     case needsSetup
     case error(String)
     case notConnected

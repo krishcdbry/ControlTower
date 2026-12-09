@@ -5,6 +5,18 @@ All notable changes to Control Tower will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- Old readings no longer pass for live ones. When a refresh fails or a reading
+  is older than expected, cards and the menu bar say "Out of date" with its
+  age, numbers are dimmed, and the detail view explains why
+- A limit whose reset time has passed no longer counts toward current usage or
+  the overall status; it shows "Reset since this reading" until new data comes
+- Settings shows "Out of date" instead of "Connected" for providers whose last
+  refresh failed
+- "Updated ..." only moves when at least one provider actually refreshed
+
 ## [1.2.4] - 2026-12-09
 
 ### Fixed

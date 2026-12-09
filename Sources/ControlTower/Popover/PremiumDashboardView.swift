@@ -169,7 +169,7 @@ struct PremiumDashboardView: View {
     private var measuredUsage: Double? {
         enabledProviders.compactMap { provider -> Double? in
             guard let snapshot = usageStore.snapshots[provider], snapshot.hasUsageWindows else { return nil }
-            return snapshot.highestUsagePercent
+            return snapshot.currentHighestUsagePercent()
         }.max()
     }
 
@@ -203,7 +203,9 @@ struct PremiumDashboardView: View {
         if usageStore.isRefreshing {
             return "Refreshing..."
         }
-        return "\(activeCount)/\(totalCount) providers active"
+        let outOfDate = enabledProviders.filter { usageStore.freshness(for: $0)?.isLive == false }.count
+        let active = "\(activeCount)/\(totalCount) providers active"
+        return outOfDate > 0 ? "\(active) · \(outOfDate) out of date" : active
     }
 
     // MARK: - Provider Grid Section
@@ -218,6 +220,7 @@ struct PremiumDashboardView: View {
                     provider: provider,
                     snapshot: usageStore.snapshots[provider],
                     error: usageStore.errors[provider],
+                    freshness: usageStore.freshness(for: provider),
                     onTap: {
                         withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
                             selectedProvider = provider
@@ -262,6 +265,7 @@ struct PremiumDashboardView: View {
                 provider: provider,
                 snapshot: snapshot,
                 error: usageStore.errors[provider],
+                freshness: usageStore.freshness(for: provider),
                 pace: pace,
                 windowPeaks: usageStore.windowPeaks
             )
@@ -549,12 +553,19 @@ struct GlassProviderCard: View {
     let provider: ProviderID
     let snapshot: UsageSnapshot?
     let error: String?
+    var freshness: UsageFreshness? = nil
     let onTap: () -> Void
 
     @State private var isHovered = false
 
+    /// Limits that reset since the reading no longer count.
     private var usagePercent: Double {
-        snapshot?.highestUsagePercent ?? 0
+        snapshot?.currentHighestUsagePercent() ?? 0
+    }
+
+    private var outOfDateSince: Date? {
+        if case let .outOfDate(since, _) = freshness { return since }
+        return nil
     }
 
     private var usageColor: Color {
@@ -577,7 +588,11 @@ struct GlassProviderCard: View {
                             .foregroundStyle(.white)
                             .lineLimit(1)
 
-                        if let snapshot, let primary = snapshot.primary {
+                        if let since = outOfDateSince {
+                            Text("Out of date · \(UsageAge.describe(since))")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.orange.opacity(0.9))
+                        } else if let snapshot, let primary = snapshot.primary {
                             Text(primary.label ?? "Usage")
                                 .font(.system(size: 10))
                                 .foregroundStyle(.white.opacity(0.5))
@@ -599,7 +614,12 @@ struct GlassProviderCard: View {
                 Spacer(minLength: 4)
 
                 // Usage display
-                if let snapshot, snapshot.hasUsageWindows {
+                if let snapshot, snapshot.hasUsageWindows, snapshot.currentHighestUsagePercent() == nil {
+                    // Every limit has reset since the last reading.
+                    Text("Reset since last update")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                } else if let snapshot, snapshot.hasUsageWindows {
                     HStack(alignment: .bottom, spacing: 4) {
                         Text("\(Int(usagePercent))")
                             .font(.system(size: 28, weight: .bold, design: .rounded))
@@ -612,10 +632,13 @@ struct GlassProviderCard: View {
 
                         Spacer()
                     }
+                    // Old readings are dimmed so they don't pass for live ones.
+                    .opacity(outOfDateSince == nil ? 1 : 0.5)
 
                     // Full width progress bar using ProgressView style
                     ProgressView(value: usagePercent, total: 100)
                         .progressViewStyle(GlassProgressStyle(color: usageColor))
+                        .opacity(outOfDateSince == nil ? 1 : 0.5)
                 } else if snapshot != nil {
                     Text("No limits reported")
                         .font(.system(size: 11))
@@ -748,7 +771,24 @@ struct GlassDetailCard: View {
     let provider: ProviderID
     let snapshot: UsageSnapshot?
     let error: String?
+    var freshness: UsageFreshness? = nil
     var pace: UsagePace? = nil
+
+    /// "Couldn't refresh: <error>. Showing data from 2 h ago." when out of date.
+    private var outOfDateNote: String? {
+        guard case let .outOfDate(since, reason) = freshness else { return nil }
+        let age = UsageAge.describe(since)
+        if let reason {
+            let sentence = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+            let ended = sentence.hasSuffix(".") ? sentence : sentence + "."
+            return "Couldn't refresh: \(ended) Showing data from \(age)."
+        }
+        return "Last updated \(age)."
+    }
+
+    private func staleNote(_ window: RateWindow) -> String? {
+        window.hasReset() ? "Reset since this reading; waiting for new data" : nil
+    }
     var windowPeaks = WindowPeakTracker()
 
     /// "Last window peaked at 62% · reset 4:10 AM", while the previous window
@@ -790,11 +830,12 @@ struct GlassDetailCard: View {
 
                 Spacer()
 
-                if let snapshot, snapshot.hasUsageWindows {
+                if let snapshot, snapshot.hasUsageWindows, let current = snapshot.currentHighestUsagePercent() {
                     VStack(alignment: .trailing, spacing: 2) {
-                        Text("\(Int(snapshot.highestUsagePercent))%")
+                        Text("\(Int(current))%")
                             .font(.system(size: 36, weight: .bold, design: .rounded))
-                            .foregroundStyle(usageColor(snapshot.highestUsagePercent))
+                            .foregroundStyle(usageColor(current))
+                            .opacity(freshness?.isLive == false ? 0.5 : 1)
 
                         Text("used")
                             .font(.system(size: 12))
@@ -804,6 +845,15 @@ struct GlassDetailCard: View {
             }
 
             if let snapshot {
+                if let outOfDateNote {
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: "clock.badge.exclamationmark")
+                        Text(outOfDateNote)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .font(.system(size: 11))
+                    .foregroundStyle(.orange)
+                }
                 if !snapshot.hasUsageWindows {
                     Text(provider == .claude || provider == .codex
                         ? "Subscription limits are unavailable right now. Local token tracking is still shown below."
@@ -817,8 +867,9 @@ struct GlassDetailCard: View {
                         CleanUsageBar(
                             label: primary.label ?? "Session",
                             percent: primary.usedPercent,
-                            resetTime: primary.timeUntilReset(),
-                            previousWindow: previousWindowNote(primary)
+                            resetTime: primary.hasReset() ? nil : primary.timeUntilReset(),
+                            previousWindow: previousWindowNote(primary),
+                            staleNote: staleNote(primary)
                         )
                     }
 
@@ -826,9 +877,10 @@ struct GlassDetailCard: View {
                         CleanUsageBar(
                             label: secondary.label ?? "Weekly",
                             percent: secondary.usedPercent,
-                            resetTime: secondary.timeUntilReset(),
+                            resetTime: secondary.hasReset() ? nil : secondary.timeUntilReset(),
                             pace: pace,
-                            previousWindow: previousWindowNote(secondary)
+                            previousWindow: previousWindowNote(secondary),
+                            staleNote: staleNote(secondary)
                         )
                     }
 
@@ -836,8 +888,9 @@ struct GlassDetailCard: View {
                         CleanUsageBar(
                             label: tertiary.label ?? "Sonnet",
                             percent: tertiary.usedPercent,
-                            resetTime: tertiary.timeUntilReset(),
-                            previousWindow: previousWindowNote(tertiary)
+                            resetTime: tertiary.hasReset() ? nil : tertiary.timeUntilReset(),
+                            previousWindow: previousWindowNote(tertiary),
+                            staleNote: staleNote(tertiary)
                         )
                     }
                 }
@@ -892,6 +945,8 @@ struct CleanUsageBar: View {
     var pace: UsagePace? = nil
     /// How much of the previous window was used, shown after a reset.
     var previousWindow: String? = nil
+    /// Set when this limit reset after the reading was taken.
+    var staleNote: String? = nil
 
     private var usageColor: Color {
         if percent >= 95 { return .red }
@@ -992,6 +1047,15 @@ struct CleanUsageBar: View {
                 }
                 .font(.system(size: 10))
                 .foregroundStyle(.white.opacity(0.45))
+            }
+
+            if let staleNote {
+                HStack(spacing: 4) {
+                    Image(systemName: "exclamationmark.arrow.circlepath")
+                    Text(staleNote)
+                }
+                .font(.system(size: 10))
+                .foregroundStyle(.orange.opacity(0.85))
             }
         }
     }
