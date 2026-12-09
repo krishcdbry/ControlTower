@@ -92,24 +92,7 @@ public struct GeminiCLIStrategy: ProviderFetchStrategy, Sendable {
         let rateLimit = http.value(forHTTPHeaderField: "X-RateLimit-Limit")
         let rateRemaining = http.value(forHTTPHeaderField: "X-RateLimit-Remaining")
 
-        var usedPercent: Double = 0
-        if let limit = rateLimit.flatMap(Double.init),
-           let remaining = rateRemaining.flatMap(Double.init),
-           limit > 0 {
-            usedPercent = ((limit - remaining) / limit) * 100
-        }
-
-        let snapshot = UsageSnapshot(
-            providerID: .gemini,
-            primary: RateWindow(
-                usedPercent: usedPercent,
-                windowMinutes: 1, // Per minute
-                resetsAt: Date().addingTimeInterval(60),
-                label: "RPM"
-            ),
-            updatedAt: Date(),
-            identity: ProviderIdentity(plan: "API Key", authMethod: "api-key")
-        )
+        let snapshot = Self.apiKeySnapshot(limit: rateLimit, remaining: rateRemaining)
 
         return makeResult(usage: snapshot, sourceLabel: "api")
     }
@@ -396,7 +379,7 @@ public struct GeminiCLIStrategy: ProviderFetchStrategy, Sendable {
         let proMin = proQuotas.min(by: { $0.percentLeft < $1.percentLeft })
         let flashMin = flashQuotas.min(by: { $0.percentLeft < $1.percentLeft })
 
-        let primary: RateWindow
+        let primary: RateWindow?
         if let pro = proMin {
             primary = RateWindow(
                 usedPercent: 100 - pro.percentLeft,
@@ -412,8 +395,8 @@ public struct GeminiCLIStrategy: ProviderFetchStrategy, Sendable {
                 label: "Flash"
             )
         } else {
-            // No quota data - might be free tier or unlimited
-            primary = RateWindow(usedPercent: 0, label: tier ?? "Connected")
+            // No quota data: report no limit rather than an invented 0%.
+            primary = nil
         }
 
         var secondary: RateWindow?
@@ -435,5 +418,29 @@ public struct GeminiCLIStrategy: ProviderFetchStrategy, Sendable {
         )
 
         return makeResult(usage: snapshot, sourceLabel: "oauth")
+    }
+}
+
+extension GeminiCLIStrategy {
+    /// An API key request only reveals a per-minute limit when Google sends
+    /// rate-limit headers; without them there is nothing to show, not 0%.
+    static func apiKeySnapshot(limit: String?, remaining: String?) -> UsageSnapshot {
+        var primary: RateWindow?
+        if let limit = limit.flatMap(Double.init),
+           let remaining = remaining.flatMap(Double.init),
+           limit > 0 {
+            primary = RateWindow(
+                usedPercent: (limit - remaining) / limit * 100,
+                windowMinutes: 1,
+                resetsAt: Date().addingTimeInterval(60),
+                label: "Requests per minute"
+            )
+        }
+        return UsageSnapshot(
+            providerID: .gemini,
+            primary: primary,
+            updatedAt: Date(),
+            identity: ProviderIdentity(plan: "API Key", authMethod: "api-key")
+        )
     }
 }

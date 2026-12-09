@@ -5,6 +5,18 @@ All notable changes to Control Tower will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- Copilot shows your real plan and monthly quotas (premium requests, chat,
+  completions) from GitHub instead of "Unlimited 0%" for anyone signed in to
+  the GitHub CLI; accounts without Copilot are told so
+- Gemini and Antigravity no longer show 0% when they report no limits, so an
+  unmeasured provider can't make the overall status read "Healthy"
+- Providers that are connected but report no limits show their plan and
+  "No limits reported" instead of "Setup required" or 0%
+- The "providers active" count only counts enabled providers
+
 ## [1.2.3] - 2026-12-09
 
 ### Fixed

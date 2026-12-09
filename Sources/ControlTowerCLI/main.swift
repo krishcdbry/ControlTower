@@ -72,8 +72,11 @@ struct ControlTowerCLI {
                     if let secondary = result.usage.secondary {
                         print(line(secondary.label ?? descriptor.metadata.quotaLabel, secondary))
                     }
-                    if let tertiary = result.usage.tertiary, descriptor.metadata.supportsTertiary {
+                    if let tertiary = result.usage.tertiary {
                         print(line(tertiary.label ?? descriptor.metadata.tertiaryLabel ?? "Tertiary", tertiary))
+                    }
+                    if !result.usage.hasUsageWindows {
+                        print("  No usage limits reported")
                     }
                     if let identity = result.usage.identity {
                         if let email = identity.email {
