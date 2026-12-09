@@ -403,6 +403,20 @@ private struct UsageRecord: Codable, FetchableRecord, PersistableRecord {
     var tokensUsed: Int?
     var modelsJSON: String?
 
+    // The table uses snake_case. Without this mapping every insert failed
+    // ("no column named accountID") and usage history was never saved.
+    enum CodingKeys: String, CodingKey {
+        case id
+        case provider
+        case accountID = "account_id"
+        case timestamp
+        case primaryUsedPercent = "primary_used_percent"
+        case secondaryUsedPercent = "secondary_used_percent"
+        case costUSD = "cost_usd"
+        case tokensUsed = "tokens_used"
+        case modelsJSON = "models_json"
+    }
+
     enum Columns {
         static let id = Column(CodingKeys.id)
         static let provider = Column(CodingKeys.provider)

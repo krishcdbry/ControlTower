@@ -17,35 +17,27 @@ public struct CursorWebStrategy: ProviderFetchStrategy, Sendable {
 
     public func isAvailable(_ context: ProviderFetchContext) async -> Bool {
         guard context.settings?.cookieSource != .off else { return false }
-
-        do {
-            let _ = try Self.importSession()
-            return true
-        } catch {
-            return false
-        }
+        // Cheap check only. Reading cookies needs a browser's keychain key,
+        // which happens in fetch, and only when a session cookie exists.
+        if Self.sessionCache.get() != nil { return true }
+        return Browser.defaultImportOrder.contains(where: BrowserCookieClient.hasCookieDatabase)
     }
 
     public func fetch(_ context: ProviderFetchContext) async throws -> ProviderFetchResult {
-        // Get session cookies
-        let session: SessionInfo
+        let session = try Self.importSession(allowUI: context.allowsInteraction)
         do {
-            session = try Self.importSession()
-        } catch {
-            // Build helpful error message with browser list
-            let browsers = Browser.defaultImportOrder.map { $0.displayName }.joined(separator: ", ")
-            throw ProviderFetchError.authenticationRequired(
-                .cursor,
-                message: "No Cursor session found. Please log in to cursor.com in \(browsers)."
-            )
+            return try await fetchUsage(cookieHeader: session.cookieHeader, sourceLabel: session.sourceLabel)
+        } catch ProviderFetchError.invalidCredentials(let provider) {
+            // Logged out or cookie rotated: look again next time.
+            Self.sessionCache.clear()
+            throw ProviderFetchError.invalidCredentials(provider)
         }
-
-        return try await fetchUsage(cookieHeader: session.cookieHeader, sourceLabel: session.sourceLabel)
     }
 
     public func shouldFallback(on error: Error, context: ProviderFetchContext) -> Bool {
         if case ProviderFetchError.authenticationRequired = error { return false }
         if case ProviderFetchError.invalidCredentials = error { return false }
+        if case ProviderFetchError.keychainApprovalNeeded = error { return false }
         return true
     }
 
@@ -60,27 +52,80 @@ public struct CursorWebStrategy: ProviderFetchStrategy, Sendable {
         }
     }
 
-    private static func importSession() throws -> SessionInfo {
-        let query = BrowserCookieClient.CookieQuery(domains: cookieDomains)
+    /// The imported session, kept in memory so the browser's cookie store and
+    /// keychain key are not read again on every refresh.
+    private final class SessionCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var session: SessionInfo?
 
-        for browser in Browser.defaultImportOrder {
-            guard browser.isInstalled else { continue }
+        func get() -> SessionInfo? {
+            self.lock.lock()
+            defer { self.lock.unlock() }
+            guard let session else { return nil }
+            if session.cookies.contains(where: { ($0.expiresDate ?? .distantFuture) <= Date() }) {
+                self.session = nil
+                return nil
+            }
+            return session
+        }
 
+        func set(_ session: SessionInfo) {
+            self.lock.lock()
+            self.session = session
+            self.lock.unlock()
+        }
+
+        func clear() {
+            self.lock.lock()
+            self.session = nil
+            self.lock.unlock()
+        }
+    }
+
+    private static let sessionCache = SessionCache()
+
+    private static func importSession(allowUI: Bool) throws -> SessionInfo {
+        if let cached = sessionCache.get() {
+            return cached
+        }
+
+        // Only the session cookies are requested, so a browser's keychain key
+        // is read only if that browser is actually signed in to Cursor.
+        let query = BrowserCookieClient.CookieQuery(domains: cookieDomains, names: sessionCookieNames)
+        var approvalNeeded: String?
+        var accessProblem: String?
+
+        for browser in Browser.defaultImportOrder where BrowserCookieClient.hasCookieDatabase(browser) {
             do {
-                let sources = try cookieClient.records(matching: query, in: browser)
+                let sources = try cookieClient.records(matching: query, in: browser, allowUI: allowUI)
                 for source in sources where !source.records.isEmpty {
                     let httpCookies = BrowserCookieClient.makeHTTPCookies(source.records, origin: query.origin)
                     if httpCookies.contains(where: { sessionCookieNames.contains($0.name) }) {
-                        return SessionInfo(cookies: httpCookies, sourceLabel: source.label)
+                        let session = SessionInfo(cookies: httpCookies, sourceLabel: source.label)
+                        sessionCache.set(session)
+                        return session
                     }
                 }
+            } catch CookieError.keychainApprovalNeeded(let service) {
+                approvalNeeded = approvalNeeded ?? service
+            } catch let CookieError.accessDenied(message) {
+                accessProblem = accessProblem ?? message
             } catch {
-                // Try next browser
                 continue
             }
         }
 
-        throw CursorSessionError.noSessionCookie
+        if let approvalNeeded {
+            throw ProviderFetchError.keychainApprovalNeeded(.cursor, item: approvalNeeded)
+        }
+        if let accessProblem {
+            throw ProviderFetchError.authenticationRequired(.cursor, message: accessProblem)
+        }
+        let browsers = Browser.defaultImportOrder.map(\.displayName).joined(separator: ", ")
+        throw ProviderFetchError.authenticationRequired(
+            .cursor,
+            message: "No Cursor session found. Log in at cursor.com in \(browsers)."
+        )
     }
 
     // MARK: - API Fetch
@@ -268,18 +313,5 @@ public struct CursorWebStrategy: ProviderFetchStrategy, Sendable {
         )
 
         return makeResult(usage: snapshot, sourceLabel: sourceLabel)
-    }
-}
-
-// MARK: - Errors
-
-private enum CursorSessionError: LocalizedError {
-    case noSessionCookie
-
-    var errorDescription: String? {
-        switch self {
-        case .noSessionCookie:
-            return "No Cursor session cookie found"
-        }
     }
 }

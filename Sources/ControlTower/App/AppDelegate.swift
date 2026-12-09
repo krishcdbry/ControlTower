@@ -42,6 +42,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.ledgerStore = TokenLedgerStore()
 
         super.init()
+
+        let settings = self.settingsStore
+        self.usageStore.enabledProviders = { settings.enabledProviders }
     }
 
     // MARK: - Application Lifecycle
@@ -49,6 +52,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillFinishLaunching(_ notification: Notification) {
         // Configure as menu bar only app (no dock icon)
         NSApp.setActivationPolicy(.accessory)
+
+        // A menu bar app has no visible windows, which is exactly when macOS
+        // would otherwise quit it on its own.
+        ProcessInfo.processInfo.disableAutomaticTermination("Menu bar app stays running")
+        ProcessInfo.processInfo.disableSuddenTermination()
 
         self.logger.info("Control Tower launching...")
     }
@@ -60,6 +68,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.database = database
             self.usageStore.setDatabase(database)
             self.logger.info("Database initialized")
+            // Keep six months of usage history.
+            Task.detached {
+                _ = try? await database.pruneUsageRecords(olderThan: Date().addingTimeInterval(-180 * 86_400))
+            }
         } catch {
             self.logger.error("Failed to initialize database: \(error)")
         }
@@ -71,12 +83,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.requestNotificationPermissions()
 
         // Setup Sparkle updater
+        // Sparkle needs an appcast URL and signing key in Info.plist; without
+        // them it shows an error alert at every launch.
         #if ENABLE_SPARKLE
-        self.updaterController = SPUStandardUpdaterController(
-            startingUpdater: true,
-            updaterDelegate: nil,
-            userDriverDelegate: nil
-        )
+        let info = Bundle.main.infoDictionary ?? [:]
+        if info["SUFeedURL"] != nil, info["SUPublicEDKey"] != nil {
+            self.updaterController = SPUStandardUpdaterController(
+                startingUpdater: true,
+                updaterDelegate: nil,
+                userDriverDelegate: nil
+            )
+        }
         #endif
 
         // Create status bar controller
@@ -167,13 +184,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Actions
 
     func openSettings() {
-        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
-        NSApp.activate(ignoringOtherApps: true)
+        SettingsWindowController.shared.show(settings: self.settingsStore, usageStore: self.usageStore)
     }
 
     func refreshNow() {
         Task {
-            await self.usageStore.refresh()
+            await self.usageStore.refresh(userInitiated: true)
         }
     }
 
@@ -187,27 +203,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @MainActor
 @Observable
 final class SettingsStore {
+    // Every setting is saved as soon as it changes; previously only the
+    // provider toggles saved, so other changes were lost on relaunch.
     // General
-    var refreshInterval: TimeInterval = 300
-    var launchAtLogin: Bool = false
+    var refreshInterval: TimeInterval = 300 { didSet { self.persist() } }
+    var launchAtLogin: Bool = false {
+        didSet {
+            self.persist()
+            if !self.isLoading { LaunchAtLogin.apply(self.launchAtLogin) }
+        }
+    }
 
     // Providers
-    var enabledProviders: Set<ProviderID> = Set(ProviderID.allCases)
+    var enabledProviders: Set<ProviderID> = Set(ProviderID.allCases) { didSet { self.persist() } }
 
     // Notifications
-    var notifyAt80: Bool = true
-    var notifyAt90: Bool = true
-    var notifyAt95: Bool = true
-    var notifyDepleted: Bool = true
-    var notifyRestored: Bool = true
-    var notifyWeeklySummary: Bool = false
-    var respectDND: Bool = true
+    var notifyAt80: Bool = true { didSet { self.persist() } }
+    var notifyAt90: Bool = true { didSet { self.persist() } }
+    var notifyAt95: Bool = true { didSet { self.persist() } }
+    var notifyDepleted: Bool = true { didSet { self.persist() } }
+    var notifyRestored: Bool = true { didSet { self.persist() } }
+    var notifyWeeklySummary: Bool = false { didSet { self.persist() } }
+    var respectDND: Bool = true { didSet { self.persist() } }
 
     // Advanced
-    var debugMode: Bool = false
+    var debugMode: Bool = false { didSet { self.persist() } }
+
+    @ObservationIgnored private var isLoading = false
 
     init() {
+        self.isLoading = true
         self.loadFromDefaults()
+        self.isLoading = false
+        // Keep the switch in step with what macOS actually has registered.
+        self.isLoading = true
+        self.launchAtLogin = LaunchAtLogin.isEnabled
+        self.isLoading = false
+    }
+
+    private func persist() {
+        guard !self.isLoading else { return }
+        self.saveToDefaults()
     }
 
     private func loadFromDefaults() {
@@ -262,15 +298,47 @@ final class UsageStore {
     var isRefreshing: Bool = false
     var useMockData: Bool = false // Set to true to use mock data
 
+    /// Peak of each limit per reset window, so a limit that just reset can
+    /// still show how much of the previous window was used. Saved across launches.
+    private(set) var windowPeaks: WindowPeakTracker = UsageStore.loadWindowPeaks()
+
+    /// Which providers to fetch; set by AppDelegate from the settings.
+    @ObservationIgnored var enabledProviders: @MainActor () -> Set<ProviderID> = { Set(ProviderID.allCases) }
+
     private var database: UsageDatabase?
+    @ObservationIgnored private var pendingUserRefresh = false
+    private static let logger = Logger(label: "com.controltower.usage")
+
+    private static let windowPeaksKey = "windowPeaks"
+
+    private static func loadWindowPeaks() -> WindowPeakTracker {
+        guard let data = UserDefaults.standard.data(forKey: windowPeaksKey),
+              let tracker = try? JSONDecoder().decode(WindowPeakTracker.self, from: data) else {
+            return WindowPeakTracker()
+        }
+        return tracker
+    }
+
+    private func saveWindowPeaks() {
+        if let data = try? JSONEncoder().encode(self.windowPeaks) {
+            UserDefaults.standard.set(data, forKey: Self.windowPeaksKey)
+        }
+    }
 
     func setDatabase(_ db: UsageDatabase) {
         self.database = db
     }
 
-    func refresh() async {
+    /// - Parameter userInitiated: true when the user clicked Refresh. Only then
+    ///   may macOS show a keychain dialog; timer refreshes stay silent.
+    func refresh(userInitiated: Bool = false) async {
+        guard !self.isRefreshing else {
+            // A click during a background refresh must still run: it is the
+            // only refresh allowed to ask for keychain access.
+            if userInitiated { self.pendingUserRefresh = true }
+            return
+        }
         self.isRefreshing = true
-        defer { self.isRefreshing = false }
 
         if useMockData {
             // Generate mock data for testing
@@ -298,14 +366,24 @@ final class UsageStore {
                 self.errors.removeValue(forKey: provider)
             }
         } else {
-            // Fetch real data from providers
-            let context = ProviderService.defaultAppContext()
-            let results = await ProviderService.shared.fetchAll(context: context)
+            // Fetch only the providers the user enabled: a disabled provider
+            // must not read credentials (or trigger keychain dialogs).
+            let enabled = self.enabledProviders()
+            let providers = ProviderID.allCases.filter { enabled.contains($0) }
+            for provider in ProviderID.allCases where !enabled.contains(provider) {
+                self.errors.removeValue(forKey: provider)
+            }
+            let context = ProviderService.defaultAppContext(allowsInteraction: userInitiated)
+            let started = Date()
+            let results = await ProviderService.shared.fetchAll(providers: providers, context: context)
+            Self.logger.info("Refreshed \(providers.count) providers in \(String(format: "%.1f", Date().timeIntervalSince(started)))s (user: \(userInitiated))")
 
             for (provider, outcome) in results {
                 switch outcome.result {
                 case .success(let result):
+                    Self.logger.info("\(provider.rawValue): ok via \(result.sourceLabel)")
                     self.snapshots[provider] = result.usage
+                    self.windowPeaks.observe(result.usage)
                     self.errors.removeValue(forKey: provider)
 
                     // Record to database for analytics
@@ -314,22 +392,33 @@ final class UsageStore {
                     }
 
                 case .failure(let error):
+                    Self.logger.notice("\(provider.rawValue): \(error.localizedDescription)")
                     self.errors[provider] = error.localizedDescription
                     // Keep old snapshot if available
                 }
             }
         }
 
+        self.saveWindowPeaks()
         self.lastRefresh = Date()
+        self.isRefreshing = false
+
+        if self.pendingUserRefresh {
+            self.pendingUserRefresh = false
+            await self.refresh(userInitiated: true)
+        }
     }
 
     func refresh(provider: ProviderID) async {
-        let context = ProviderService.defaultAppContext()
+        // Called from the provider's Refresh button in Settings.
+        let context = ProviderService.defaultAppContext(allowsInteraction: true)
         let outcome = await ProviderService.shared.fetch(provider: provider, context: context)
 
         switch outcome.result {
         case .success(let result):
             self.snapshots[provider] = result.usage
+            self.windowPeaks.observe(result.usage)
+            self.saveWindowPeaks()
             self.errors.removeValue(forKey: provider)
 
             if let db = database {

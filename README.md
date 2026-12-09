@@ -46,13 +46,16 @@ brew upgrade --cask control-tower
 
 Requirements:
 - macOS 14.0+
-- Xcode 16+ or Swift 6.0+
+- Xcode 26 or later (the Command Line Tools alone cannot build the SwiftUI views)
 
 ```bash
 git clone https://github.com/krishcdbry/ControlTower.git
 cd ControlTower
-swift build -c release
+./Scripts/compile_and_run.sh release
 ```
+
+The script builds the app, signs it with your Developer ID or Apple Development
+certificate when one is installed, and launches it.
 
 ## Usage
 
@@ -89,6 +92,11 @@ npm install -g @anthropic-ai/claude-code
 # Authenticate
 claude
 ```
+
+Control Tower never pops up a keychain password prompt on its own. To read
+Claude's usage directly (faster, and includes the 5-hour session window), click
+Refresh once and choose **Always Allow**. Until then it reads usage through the
+Claude CLI, which needs no keychain access.
 
 #### Codex
 Requires Codex CLI to be installed and logged in:
@@ -163,13 +171,14 @@ Control Tower:
 
 ## License
 
-MIT License - see [LICENSE](LICENSE) for details.
+Source available under the [Functional Source License 1.1, MIT Future License](LICENSE)
+(FSL-1.1-MIT). You can read, run, modify and share the code for any purpose
+except offering a competing commercial product. Two years after each version is
+released, that version is also available under the MIT License.
 
-## Contributing
-
-Contributions are welcome! Please open an issue or submit a pull request.
+Versions up to and including 1.1.0 were released under the MIT License and stay
+under it.
 
 ## Support
 
 - [Issues](https://github.com/krishcdbry/ControlTower/issues)
-- [Discussions](https://github.com/krishcdbry/ControlTower/discussions)

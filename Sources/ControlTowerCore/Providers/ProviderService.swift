@@ -86,21 +86,28 @@ public actor ProviderService {
             }
         }
 
-        // No strategy succeeded
+        // No strategy succeeded. Report the preferred strategy's error rather
+        // than a generic "no strategy", so the user sees what to fix.
+        let firstError = attempts.lazy.compactMap(\.error).first
         let outcome = ProviderFetchOutcome(
-            result: .failure(ProviderFetchError.noAvailableStrategy(provider)),
+            result: .failure(firstError ?? ProviderFetchError.noAvailableStrategy(provider)),
             attempts: attempts
         )
         self.lastResults[provider] = outcome
         return outcome
     }
 
-    /// Fetch usage for all providers.
-    public func fetchAll(context: ProviderFetchContext) async -> [ProviderID: ProviderFetchOutcome] {
+    /// Fetch usage for the given providers (all of them by default).
+    /// Pass only the providers the user enabled: fetching a disabled provider
+    /// still touches its credentials.
+    public func fetchAll(
+        providers: [ProviderID] = ProviderID.allCases,
+        context: ProviderFetchContext
+    ) async -> [ProviderID: ProviderFetchOutcome] {
         var results: [ProviderID: ProviderFetchOutcome] = [:]
 
         await withTaskGroup(of: (ProviderID, ProviderFetchOutcome).self) { group in
-            for provider in ProviderID.allCases {
+            for provider in providers {
                 group.addTask {
                     let outcome = await self.fetch(provider: provider, context: context)
                     return (provider, outcome)
@@ -140,22 +147,26 @@ public extension ProviderService {
     /// Create a default fetch context for app runtime.
     static func defaultAppContext(
         sourceMode: ProviderSourceMode = .auto,
-        settings: ProviderSettingsSnapshot? = nil
+        settings: ProviderSettingsSnapshot? = nil,
+        allowsInteraction: Bool = false
     ) -> ProviderFetchContext {
         ProviderFetchContext(
             runtime: .app,
             sourceMode: sourceMode,
-            settings: settings ?? ProviderSettingsSnapshot()
+            settings: settings ?? ProviderSettingsSnapshot(),
+            allowsInteraction: allowsInteraction
         )
     }
 
-    /// Create a default fetch context for CLI runtime.
+    /// Create a default fetch context for CLI runtime. Someone ran `ct` in a
+    /// terminal, so a keychain dialog is expected there.
     static func defaultCLIContext(
         sourceMode: ProviderSourceMode = .auto
     ) -> ProviderFetchContext {
         ProviderFetchContext(
             runtime: .cli,
-            sourceMode: sourceMode
+            sourceMode: sourceMode,
+            allowsInteraction: true
         )
     }
 }

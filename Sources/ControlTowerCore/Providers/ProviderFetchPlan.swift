@@ -73,13 +73,19 @@ public struct ProviderFetchContext: Sendable {
     /// Browser detection info.
     public let browserDetection: BrowserDetection?
 
+    /// True when the user asked for this fetch (Refresh button, `ct status`).
+    /// Only then may a strategy trigger a macOS keychain dialog; background
+    /// refreshes must stay silent. See `KeychainAccess`.
+    public let allowsInteraction: Bool
+
     public init(
         runtime: FetchRuntime,
         sourceMode: ProviderSourceMode = .auto,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         settings: ProviderSettingsSnapshot? = nil,
         account: ProviderAccount? = nil,
-        browserDetection: BrowserDetection? = nil
+        browserDetection: BrowserDetection? = nil,
+        allowsInteraction: Bool = false
     ) {
         self.runtime = runtime
         self.sourceMode = sourceMode
@@ -87,6 +93,7 @@ public struct ProviderFetchContext: Sendable {
         self.settings = settings
         self.account = account
         self.browserDetection = browserDetection
+        self.allowsInteraction = allowsInteraction
     }
 }
 
@@ -213,9 +220,13 @@ public enum ProviderFetchError: LocalizedError, Sendable {
     case rateLimited(ProviderID, retryAfter: TimeInterval?)
     case commandFailed(String)
     case apiError(String)
+    /// Control Tower is not yet trusted to read a keychain item it needs.
+    case keychainApprovalNeeded(ProviderID, item: String)
 
     public var errorDescription: String? {
         switch self {
+        case let .keychainApprovalNeeded(provider, item):
+            "\(provider.displayName) needs one-time permission to read \"\(item)\" from your keychain. Click Refresh, then choose Always Allow."
         case let .noAvailableStrategy(provider):
             "No available fetch strategy for \(provider.displayName)"
         case let .authenticationRequired(provider, message):
@@ -306,9 +317,10 @@ public struct ProviderFetchPipeline: Sendable {
             }
         }
 
-        // No strategy succeeded
+        // No strategy succeeded: surface the preferred strategy's error.
+        let firstError = attempts.lazy.compactMap(\.error).first
         return ProviderFetchOutcome(
-            result: .failure(ProviderFetchError.noAvailableStrategy(provider)),
+            result: .failure(firstError ?? ProviderFetchError.noAvailableStrategy(provider)),
             attempts: attempts
         )
     }

@@ -88,4 +88,13 @@ struct CLIExecutorTests {
         #expect(result.isSuccess)
         #expect(result.output.contains("sync test"))
     }
+
+    @Test("A hung command is stopped at the timeout")
+    func hungCommandTimesOut() async {
+        let start = Date()
+        await #expect(throws: CLIError.self) {
+            _ = try await CLIExecutor.run(executable: "/bin/sleep", arguments: ["30"], timeout: 1)
+        }
+        #expect(Date().timeIntervalSince(start) < 6)
+    }
 }

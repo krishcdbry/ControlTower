@@ -262,7 +262,8 @@ struct PremiumDashboardView: View {
                 provider: provider,
                 snapshot: snapshot,
                 error: usageStore.errors[provider],
-                pace: pace
+                pace: pace,
+                windowPeaks: usageStore.windowPeaks
             )
 
             // Both providers use the same history and drill-down components.
@@ -743,6 +744,20 @@ struct GlassDetailCard: View {
     let snapshot: UsageSnapshot?
     let error: String?
     var pace: UsagePace? = nil
+    var windowPeaks = WindowPeakTracker()
+
+    /// "Last window peaked at 62% · reset 4:10 AM", while the previous window
+    /// of this limit ended less than a day ago and had real usage.
+    private func previousWindowNote(_ window: RateWindow) -> String? {
+        guard let label = window.label,
+              let last = self.windowPeaks.lastWindow(provider: self.provider, label: label),
+              last.peakPercent >= 1 else { return nil }
+        let period = (window.windowMinutes ?? 0) >= 24 * 60 ? "Last week" : "Last window"
+        let when = Calendar.current.isDateInToday(last.endedAt)
+            ? last.endedAt.formatted(date: .omitted, time: .shortened)
+            : last.endedAt.formatted(.dateTime.weekday(.abbreviated).hour().minute())
+        return "\(period) peaked at \(Int(last.peakPercent.rounded()))% · reset \(when)"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -795,7 +810,8 @@ struct GlassDetailCard: View {
                         CleanUsageBar(
                             label: primary.label ?? "Session",
                             percent: primary.usedPercent,
-                            resetTime: primary.timeUntilReset()
+                            resetTime: primary.timeUntilReset(),
+                            previousWindow: previousWindowNote(primary)
                         )
                     }
 
@@ -804,7 +820,8 @@ struct GlassDetailCard: View {
                             label: secondary.label ?? "Weekly",
                             percent: secondary.usedPercent,
                             resetTime: secondary.timeUntilReset(),
-                            pace: pace
+                            pace: pace,
+                            previousWindow: previousWindowNote(secondary)
                         )
                     }
 
@@ -812,7 +829,8 @@ struct GlassDetailCard: View {
                         CleanUsageBar(
                             label: tertiary.label ?? "Sonnet",
                             percent: tertiary.usedPercent,
-                            resetTime: tertiary.timeUntilReset()
+                            resetTime: tertiary.timeUntilReset(),
+                            previousWindow: previousWindowNote(tertiary)
                         )
                     }
                 }
@@ -865,6 +883,8 @@ struct CleanUsageBar: View {
     let percent: Double
     let resetTime: String?
     var pace: UsagePace? = nil
+    /// How much of the previous window was used, shown after a reset.
+    var previousWindow: String? = nil
 
     private var usageColor: Color {
         if percent >= 95 { return .red }
@@ -956,6 +976,15 @@ struct CleanUsageBar: View {
                 Text(etaDesc)
                     .font(.system(size: 10))
                     .foregroundStyle(.white.opacity(0.4))
+            }
+
+            if let previousWindow {
+                HStack(spacing: 4) {
+                    Image(systemName: "clock.arrow.circlepath")
+                    Text(previousWindow)
+                }
+                .font(.system(size: 10))
+                .foregroundStyle(.white.opacity(0.45))
             }
         }
     }

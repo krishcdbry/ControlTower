@@ -6,7 +6,7 @@ class ControlTower < Formula
   homepage "https://github.com/krishcdbry/ControlTower"
   url "https://github.com/krishcdbry/ControlTower/archive/refs/tags/v1.0.1.tar.gz"
   sha256 "b17acb05fae76cb66e5d0c466e347e1308d0a6ad748a12e0fea00bc5ab8bcdb4"
-  license "MIT"
+  license "FSL-1.1-MIT"
   head "https://github.com/krishcdbry/ControlTower.git", branch: "main"
 
   depends_on xcode: ["16.0", :build]

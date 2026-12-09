@@ -5,6 +5,46 @@ All notable changes to Control Tower will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- No more keychain password prompts from background refreshes. Control Tower
+  reads keychain items silently and only lets macOS ask when you click Refresh;
+  choose Always Allow once and it stays allowed
+- Disabled providers are no longer fetched, so they cannot touch your keychain
+- Cursor only asks for a browser's cookie key when that browser is actually
+  signed in to cursor.com, keeps the session in memory, and reads every
+  browser profile with correct cookie decryption
+- Claude usage works again through the Claude CLI: the folder-trust screen is
+  answered "Yes" instead of "No, exit", first-run screens are handled before
+  `/usage` is typed, and the new usage panel (no session line, per-model weeks
+  such as Fable) parses correctly
+- Claude OAuth usage tolerates new or reshaped fields and picks up any
+  per-model weekly window
+- Antigravity 2.x is detected again: it renamed its local server and no longer
+  shows its token on the command line, so Control Tower now reads the daemon
+  file Antigravity writes, and groups models by family (Gemini 4 Neon, Claude
+  Opus 5.5, ...) instead of looking for Gemini Pro/Flash
+- Hung CLI commands now time out instead of blocking every later refresh
+- Usage history is saved (every insert used to fail on a column-name mismatch)
+- The app no longer gets quit by macOS automatic termination
+- Settings opens again on macOS 14+, every setting is saved, and Launch at
+  Login actually registers the login item
+- Sparkle only starts when an appcast is configured, avoiding an error alert
+- The build script supports `--build-only`, picks Xcode's toolchain when the
+  Command Line Tools are selected, and signs with your Developer ID
+
+### Added
+- After a usage limit resets, its bar shows how much of the previous window
+  you used ("Last window peaked at 62% · reset 4:10 AM"), so a fresh 5-hour
+  window no longer looks like your usage was not counted
+- `ct status` shows when each limit resets
+
+### Changed
+- `ct status --no-prompt` never shows a keychain dialog (for scripts)
+- License: Functional Source License 1.1, MIT Future License (FSL-1.1-MIT)
+  from this version on; versions up to 1.1.0 remain MIT
+
 ## [1.0.1] - 2026-06-10
 
 ### Added
