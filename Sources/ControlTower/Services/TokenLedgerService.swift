@@ -1,7 +1,5 @@
 import ControlTowerCore
-import CoreServices
 import Foundation
-import Logging
 
 // MARK: - Token Ledger Store (Observable)
 
@@ -61,86 +59,5 @@ final class TokenLedgerStore {
         async let codex = CodexLedger.shared.dayDetail(date: date)
         let details = await [claude, codex].compactMap { $0 }
         return CombinedUsageSnapshot.mergeDayDetails(details, date: date)
-    }
-}
-
-// MARK: - Transcript Watcher (FSEvents)
-
-/// Watches Claude transcript directories with FSEvents and fires a debounced
-/// callback when sessions write — this is what makes token counts tick live
-/// while Claude Code / Claude Desktop / Cowork are running.
-final class TranscriptWatcher: @unchecked Sendable {
-    private var streamRef: FSEventStreamRef?
-    private let queue = DispatchQueue(label: "com.controltower.transcript-watcher", qos: .utility)
-    private let onChange: @Sendable () -> Void
-    private var debounceWorkItem: DispatchWorkItem?
-    private let debounceInterval: TimeInterval
-    private let logger = Logger(label: "com.controltower.transcript-watcher")
-
-    init?(
-        paths: [String],
-        debounce: TimeInterval = 2.0,
-        onChange: @escaping @Sendable () -> Void
-    ) {
-        guard !paths.isEmpty else { return nil }
-        self.onChange = onChange
-        self.debounceInterval = debounce
-
-        var context = FSEventStreamContext(
-            version: 0,
-            info: Unmanaged.passUnretained(self).toOpaque(),
-            retain: nil,
-            release: nil,
-            copyDescription: nil
-        )
-
-        let callback: FSEventStreamCallback = { _, info, _, _, _, _ in
-            guard let info else { return }
-            let watcher = Unmanaged<TranscriptWatcher>.fromOpaque(info).takeUnretainedValue()
-            watcher.handleEvents()
-        }
-
-        guard let stream = FSEventStreamCreate(
-            kCFAllocatorDefault,
-            callback,
-            &context,
-            paths as CFArray,
-            FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
-            1.0, // FSEvents-level coalescing latency
-            FSEventStreamCreateFlags(kFSEventStreamCreateFlagNoDefer)
-        ) else {
-            return nil
-        }
-
-        self.streamRef = stream
-        FSEventStreamSetDispatchQueue(stream, self.queue)
-        if !FSEventStreamStart(stream) {
-            FSEventStreamInvalidate(stream)
-            FSEventStreamRelease(stream)
-            self.streamRef = nil
-            return nil
-        }
-        self.logger.info("Watching transcript roots: \(paths)")
-    }
-
-    private func handleEvents() {
-        self.debounceWorkItem?.cancel()
-        let workItem = DispatchWorkItem { [onChange] in
-            onChange()
-        }
-        self.debounceWorkItem = workItem
-        self.queue.asyncAfter(deadline: .now() + self.debounceInterval, execute: workItem)
-    }
-
-    func stop() {
-        guard let stream = self.streamRef else { return }
-        FSEventStreamStop(stream)
-        FSEventStreamInvalidate(stream)
-        FSEventStreamRelease(stream)
-        self.streamRef = nil
-    }
-
-    deinit {
-        self.stop()
     }
 }

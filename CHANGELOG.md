@@ -5,6 +5,14 @@ All notable changes to Control Tower will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- Token counts keep updating during long Claude Code sessions. Each write to a
+  session restarted a 2 second wait, so while a session kept writing the counts
+  only moved on the regular refresh timer. They now update at least every 5
+  seconds while writes continue, and 2 seconds after they stop
+
 ## [1.2.8] - 2026-12-09
 
 ### Fixed
