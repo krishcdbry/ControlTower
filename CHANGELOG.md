@@ -5,6 +5,14 @@ All notable changes to Control Tower will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- Closing the Settings window no longer quits the app and removes the menu
+  bar icon; it only hides the window, and Quit is the only way to stop the app
+- Settings no longer opens by itself at launch
+- Cmd+C, Cmd+V, Cmd+W and the other standard shortcuts work in Settings
+
 ## [1.2.0] - 2026-12-09
 
 ### Fixed

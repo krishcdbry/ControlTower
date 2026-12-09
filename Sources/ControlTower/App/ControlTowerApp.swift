@@ -1,48 +1,6 @@
 import ControlTowerCore
 import SwiftUI
 
-#if ENABLE_SPARKLE
-import Sparkle
-#endif
-
-/// Main entry point for Control Tower.
-@main
-struct ControlTowerApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
-
-    var body: some Scene {
-        // Settings window
-        Settings {
-            PreferencesView(
-                settings: self.appDelegate.settingsStore,
-                usageStore: self.appDelegate.usageStore
-            )
-        }
-
-        // Hidden window to keep the app alive
-        Window("Control Tower", id: "hidden") {
-            HiddenWindowView()
-        }
-        .windowStyle(.hiddenTitleBar)
-        .windowResizability(.contentSize)
-        .defaultPosition(.center)
-    }
-}
-
-/// Hidden window view to keep SwiftUI lifecycle alive.
-struct HiddenWindowView: View {
-    var body: some View {
-        Color.clear
-            .frame(width: 1, height: 1)
-            .onAppear {
-                // Hide the window immediately
-                if let window = NSApp.windows.first(where: { $0.identifier?.rawValue == "hidden" }) {
-                    window.orderOut(nil)
-                }
-            }
-    }
-}
-
 /// Placeholder preferences view - will be expanded later.
 struct PreferencesView: View {
     @Bindable var settings: SettingsStore
