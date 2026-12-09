@@ -729,18 +729,51 @@ struct NotificationsPane: View {
                     )
                 }
 
-                // System Integration Section
-                NotificationSection(title: "System Integration", icon: "moon.fill", iconColor: .purple) {
-                    NotificationToggle(
-                        title: "Respect Do Not Disturb",
-                        subtitle: "Silence notifications when DND is active",
-                        isOn: self.$settings.respectDND
-                    )
+                // Delivery: macOS decides when alerts appear
+                NotificationSection(title: "Delivery", icon: "moon.fill", iconColor: .purple) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Focus (Do Not Disturb) and System Settings decide when alerts appear. Each limit alerts at most once per reset window.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        HStack {
+                            Button("Send Test Notification") {
+                                Task {
+                                    let sent = await UsageNotifier.shared.sendTest()
+                                    self.testStatus = sent
+                                        ? "Sent. If nothing appeared, check Control Tower in System Settings > Notifications."
+                                        : "Notifications are turned off for Control Tower."
+                                    self.notificationsAllowed = sent
+                                }
+                            }
+                            Button("Notification Settings…") {
+                                UsageNotifier.openSystemSettings()
+                            }
+                        }
+                        if let testStatus {
+                            Text(testStatus)
+                                .font(.caption)
+                                .foregroundStyle(self.notificationsAllowed ? Color.secondary : Color.orange)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             .padding()
         }
+        .task {
+            if !(await UsageNotifier.shared.isAllowed()) {
+                self.notificationsAllowed = false
+                self.testStatus = "Notifications are turned off for Control Tower. Turn them on in System Settings to get alerts."
+            }
+        }
     }
+
+    @State private var testStatus: String?
+    @State private var notificationsAllowed = true
 }
 
 struct NotificationSection<Content: View>: View {

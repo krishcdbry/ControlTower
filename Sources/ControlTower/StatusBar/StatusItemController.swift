@@ -200,6 +200,12 @@ final class StatusItemController: NSObject {
         self.togglePopover()
     }
 
+    /// Shows the popover if it is not already open (used by notification clicks).
+    func openPopover() {
+        if let popover, popover.isShown { return }
+        self.showPopover()
+    }
+
     private func togglePopover() {
         if let popover, popover.isShown {
             popover.close()
