@@ -5,6 +5,19 @@ All notable changes to Control Tower will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- Gemini keeps working after its one-hour sign-in expires. Control Tower renews
+  the access token itself (in memory, using the installed Gemini CLI's sign-in
+  client) instead of asking you to run `gemini` again. The CLI's own files are
+  not changed
+- Codex keeps working when Codex has not been opened for a while. When the
+  ChatGPT login has expired or is rejected, Control Tower asks Codex to renew
+  it, so Codex rotates and saves the login itself
+- When a login cannot be renewed, the error says what to do ("Open Codex to
+  sign in again", "Run gemini in Terminal to sign in again")
+
 ## [1.2.7] - 2026-12-09
 
 ### Fixed

@@ -289,13 +289,20 @@ struct CodexUsageTests {
         let session = URLSession(configuration: configuration)
         defer { session.invalidateAndCancel() }
         do {
-            _ = try await CodexCLIStrategy(session: session).fetch(ProviderFetchContext(runtime: .app, environment: fixture.environment))
+            // A refresher that cannot renew the login, as when Codex is signed out.
+            let strategy = CodexCLIStrategy(session: session, refresher: NoRenewal(), refreshGate: CodexLoginRefreshGate())
+            _ = try await strategy.fetch(ProviderFetchContext(runtime: .app, environment: fixture.environment))
             Issue.record("Expected a usage request error")
-        } catch ProviderFetchError.invalidCredentials(.codex) {
+        } catch ProviderFetchError.authenticationRequired(.codex, let message) {
             #expect(token == "expired")
+            #expect(message == CodexLogin.signInAgain)
         } catch ProviderFetchError.rateLimited(.codex, let retryAfter) {
             #expect(token == "limited")
             #expect(retryAfter == 42)
         }
     }
+}
+
+private struct NoRenewal: CodexLoginRefreshing {
+    func refreshLogin(codexHome: URL, environment: [String: String]) async throws {}
 }
