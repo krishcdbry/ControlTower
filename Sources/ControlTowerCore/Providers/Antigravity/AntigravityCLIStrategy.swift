@@ -383,18 +383,16 @@ public struct AntigravityCLIStrategy: ProviderFetchStrategy, Sendable {
         )
     }
 
-    private static func buildSnapshot(models: [ModelQuota], email: String?, plan: String?) -> UsageSnapshot {
+    static func buildSnapshot(models: [ModelQuota], email: String?, plan: String?) -> UsageSnapshot {
         let ordered = selectModels(models)
 
-        let primary: RateWindow
-        if let firstQuota = ordered.first {
-            primary = RateWindow(
-                usedPercent: 100 - firstQuota.remainingPercent,
-                resetsAt: firstQuota.resetTime,
-                label: firstQuota.label
+        // No model quotas means nothing was measured: no window, not 0%.
+        let primary = ordered.first.map { quota in
+            RateWindow(
+                usedPercent: 100 - quota.remainingPercent,
+                resetsAt: quota.resetTime,
+                label: quota.label
             )
-        } else {
-            primary = RateWindow(usedPercent: 0, label: "No quotas")
         }
 
         let secondary = ordered.count > 1 ? RateWindow(

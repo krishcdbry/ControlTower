@@ -198,7 +198,7 @@ struct PremiumDashboardView: View {
     }
 
     private var statusSubtitle: String {
-        let activeCount = usageStore.snapshots.count
+        let activeCount = enabledProviders.filter { usageStore.snapshots[$0] != nil }.count
         let totalCount = enabledProviders.count
         if usageStore.isRefreshing {
             return "Refreshing..."
@@ -581,6 +581,11 @@ struct GlassProviderCard: View {
                             Text(primary.label ?? "Usage")
                                 .font(.system(size: 10))
                                 .foregroundStyle(.white.opacity(0.5))
+                        } else if let snapshot {
+                            // Connected, but the account reports no limits.
+                            Text(snapshot.identity?.plan ?? "Connected")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.white.opacity(0.5))
                         } else if error != nil {
                             Text("Setup required")
                                 .font(.system(size: 10))
@@ -612,7 +617,7 @@ struct GlassProviderCard: View {
                     ProgressView(value: usagePercent, total: 100)
                         .progressViewStyle(GlassProgressStyle(color: usageColor))
                 } else if snapshot != nil {
-                    Text("Usage unavailable")
+                    Text("No limits reported")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 } else if error != nil {
@@ -800,7 +805,9 @@ struct GlassDetailCard: View {
 
             if let snapshot {
                 if !snapshot.hasUsageWindows {
-                    Text("Subscription usage is unavailable. Local token tracking is still shown below.")
+                    Text(provider == .claude || provider == .codex
+                        ? "Subscription limits are unavailable right now. Local token tracking is still shown below."
+                        : "\(provider.displayName) doesn't report usage limits for this account.")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
