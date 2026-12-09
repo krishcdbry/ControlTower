@@ -238,7 +238,7 @@ struct ControlTowerCLI {
     }
 
     static func printVersion() {
-        print("Control Tower CLI v1.1.0")
+        print("Control Tower CLI v1.2.0")
     }
 
     static func printUsage() {

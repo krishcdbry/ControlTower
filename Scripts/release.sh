@@ -18,7 +18,7 @@ cd "$PROJECT_DIR"
 PROFILE="${CT_NOTARY_PROFILE:-ct-notary}"
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Sources/ControlTower/Plist/Info.plist)"
 DIST="$PROJECT_DIR/dist"
-APP="$DIST/Control Tower.app"
+APP="$DIST/ControlTower.app"
 ZIP="$DIST/ControlTower-$VERSION.zip"
 DMG="$DIST/ControlTower-$VERSION.dmg"
 
@@ -33,16 +33,29 @@ fi
 rm -rf "$DIST" && mkdir -p "$DIST"
 ditto ControlTower.app "$APP"
 
+# The Homebrew cask expects ControlTower.app and the ct CLI at the top of the zip.
+package_zip() {
+    local stage
+    stage="$(mktemp -d)"
+    ditto "$APP" "$stage/ControlTower.app"
+    ditto "$APP/Contents/Helpers/ct" "$stage/ct"
+    rm -f "$ZIP"
+    # No extended attributes: signatures live inside the files, and Homebrew
+    # would otherwise unpack ._ metadata files next to the app.
+    ditto -c -k --norsrc --noextattr "$stage" "$ZIP"
+    rm -rf "$stage"
+}
+
 echo "→ Notarizing the app (this takes a few minutes)..."
-ditto -c -k --keepParent "$APP" "$ZIP"
+package_zip
 xcrun notarytool submit "$ZIP" --keychain-profile "$PROFILE" --wait
 xcrun stapler staple "$APP"
 # Re-zip so the download carries the stapled ticket (works offline).
-rm -f "$ZIP" && ditto -c -k --keepParent "$APP" "$ZIP"
+package_zip
 
 echo "→ Building the disk image..."
 STAGING="$(mktemp -d)"
-ditto "$APP" "$STAGING/Control Tower.app"
+ditto "$APP" "$STAGING/ControlTower.app"
 ln -s /Applications "$STAGING/Applications"
 hdiutil create -volname "Control Tower" -srcfolder "$STAGING" -ov -format UDZO "$DMG" >/dev/null
 rm -rf "$STAGING"
