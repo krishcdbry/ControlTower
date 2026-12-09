@@ -5,6 +5,21 @@ All notable changes to Control Tower will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- Usage notifications now work. Control Tower alerts at 80, 90 and 95% of a
+  limit, when a limit is used up, and when a used-up limit resets, each at
+  most once per reset window and only for the highest threshold crossed
+- The weekly summary now arrives once a week from Monday 9:00 with the last
+  7 days of Claude and Codex tokens and estimated cost
+- Clicking a notification opens the dashboard
+
+### Changed
+- Replaced the "Respect Do Not Disturb" switch, which had no effect, with a
+  note that macOS Focus decides when alerts appear, a Send Test Notification
+  button and a shortcut to Notification settings
+
 ## [1.2.2] - 2026-12-09
 
 ### Fixed

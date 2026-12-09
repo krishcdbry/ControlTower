@@ -45,6 +45,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let settings = self.settingsStore
         self.usageStore.enabledProviders = { settings.enabledProviders }
+        self.usageStore.alertSettings = {
+            var thresholds: Set<Int> = []
+            if settings.notifyAt80 { thresholds.insert(80) }
+            if settings.notifyAt90 { thresholds.insert(90) }
+            if settings.notifyAt95 { thresholds.insert(95) }
+            return UsageAlertSettings(
+                warningThresholds: thresholds,
+                depleted: settings.notifyDepleted,
+                restored: settings.notifyRestored
+            )
+        }
     }
 
     // MARK: - Application Lifecycle
@@ -80,8 +91,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Use real provider data
         self.usageStore.useMockData = false
 
-        // Request notification permissions
-        self.requestNotificationPermissions()
+        // Usage alerts; clicking one opens the popover.
+        UsageNotifier.shared.start()
+        UsageNotifier.shared.onOpen = { [weak self] in
+            self?.statusItemController?.openPopover()
+        }
 
         // Setup Sparkle updater
         // Sparkle needs an appcast URL and signing key in Info.plist; without
@@ -190,11 +204,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Notifications
 
-    private nonisolated func requestNotificationPermissions() {
-        Task.detached {
-            let center = UNUserNotificationCenter.current()
-            _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
-        }
+    /// Sends the weekly summary once a week, from Monday 9:00 on.
+    private func sendWeeklySummaryIfDue(now: Date = Date()) {
+        guard self.settingsStore.notifyWeeklySummary,
+              let combined = self.ledgerStore.combinedSnapshot else { return }
+        let defaults = UserDefaults.standard
+        guard let week = WeeklySummarySchedule.dueWeek(
+            now: now,
+            lastSentWeek: defaults.string(forKey: SettingsStore.weeklySummaryWeekKey)
+        ) else { return }
+        defaults.set(week, forKey: SettingsStore.weeklySummaryWeekKey)
+
+        let window = combined.window(.week)
+        guard window.totals.totalTokens > 0 else { return }
+        UsageNotifier.shared.post(
+            id: "weekly-summary",
+            title: "Your AI usage, last 7 days",
+            body: WeeklySummarySchedule.body(totals: window.totals, byProvider: window.byProvider)
+        )
     }
 
     // MARK: - Refresh Timer
@@ -211,6 +238,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor [weak self] in
                 await self?.usageStore.refresh()
                 self?.ledgerStore.refresh()
+                self?.sendWeeklySummaryIfDue()
             }
         }
 
@@ -272,8 +300,21 @@ final class SettingsStore {
     var notifyAt95: Bool = true { didSet { self.persist() } }
     var notifyDepleted: Bool = true { didSet { self.persist() } }
     var notifyRestored: Bool = true { didSet { self.persist() } }
-    var notifyWeeklySummary: Bool = false { didSet { self.persist() } }
-    var respectDND: Bool = true { didSet { self.persist() } }
+    var notifyWeeklySummary: Bool = false {
+        didSet {
+            self.persist()
+            // Turning it on starts with next week's summary, not one right away.
+            if !self.isLoading, self.notifyWeeklySummary, !oldValue {
+                UserDefaults.standard.set(
+                    WeeklySummarySchedule.weekKey(for: Date()),
+                    forKey: Self.weeklySummaryWeekKey
+                )
+            }
+        }
+    }
+
+    /// The ISO week of the last weekly summary sent.
+    static let weeklySummaryWeekKey = "weeklySummaryLastWeek"
 
     // Advanced
     var debugMode: Bool = false { didSet { self.persist() } }
@@ -315,7 +356,6 @@ final class SettingsStore {
         self.notifyDepleted = defaults.object(forKey: "notifyDepleted") as? Bool ?? true
         self.notifyRestored = defaults.object(forKey: "notifyRestored") as? Bool ?? true
         self.notifyWeeklySummary = defaults.bool(forKey: "notifyWeeklySummary")
-        self.respectDND = defaults.object(forKey: "respectDND") as? Bool ?? true
         self.debugMode = defaults.bool(forKey: "debugMode")
     }
 
@@ -331,7 +371,6 @@ final class SettingsStore {
         defaults.set(self.notifyDepleted, forKey: "notifyDepleted")
         defaults.set(self.notifyRestored, forKey: "notifyRestored")
         defaults.set(self.notifyWeeklySummary, forKey: "notifyWeeklySummary")
-        defaults.set(self.respectDND, forKey: "respectDND")
         defaults.set(self.debugMode, forKey: "debugMode")
     }
 }
@@ -351,6 +390,10 @@ final class UsageStore {
     /// still show how much of the previous window was used. Saved across launches.
     private(set) var windowPeaks: WindowPeakTracker = UsageStore.loadWindowPeaks()
 
+    /// Which alerts to send; set by AppDelegate from the settings.
+    @ObservationIgnored var alertSettings: @MainActor () -> UsageAlertSettings = { UsageAlertSettings() }
+    @ObservationIgnored private var alertTracker: UsageAlertTracker = UsageStore.loadAlertTracker()
+
     /// Which providers to fetch; set by AppDelegate from the settings.
     @ObservationIgnored var enabledProviders: @MainActor () -> Set<ProviderID> = { Set(ProviderID.allCases) }
 
@@ -359,6 +402,21 @@ final class UsageStore {
     private static let logger = Logger(label: "com.controltower.usage")
 
     private static let windowPeaksKey = "windowPeaks"
+    private static let alertTrackerKey = "usageAlerts"
+
+    private static func loadAlertTracker() -> UsageAlertTracker {
+        guard let data = UserDefaults.standard.data(forKey: alertTrackerKey),
+              let tracker = try? JSONDecoder().decode(UsageAlertTracker.self, from: data) else {
+            return UsageAlertTracker()
+        }
+        return tracker
+    }
+
+    private func saveAlertTracker() {
+        if let data = try? JSONEncoder().encode(self.alertTracker) {
+            UserDefaults.standard.set(data, forKey: Self.alertTrackerKey)
+        }
+    }
 
     private static func loadWindowPeaks() -> WindowPeakTracker {
         guard let data = UserDefaults.standard.data(forKey: windowPeaksKey),
@@ -425,6 +483,7 @@ final class UsageStore {
             let context = ProviderService.defaultAppContext(allowsInteraction: userInitiated)
             let started = Date()
             let results = await ProviderService.shared.fetchAll(providers: providers, context: context)
+            var alerts: [UsageAlert] = []
             Self.logger.info("Refreshed \(providers.count) providers in \(String(format: "%.1f", Date().timeIntervalSince(started)))s (user: \(userInitiated))")
 
             for (provider, outcome) in results {
@@ -433,6 +492,7 @@ final class UsageStore {
                     Self.logger.info("\(provider.rawValue): ok via \(result.sourceLabel)")
                     self.snapshots[provider] = result.usage
                     self.windowPeaks.observe(result.usage)
+                    alerts += self.alertTracker.evaluate(result.usage, settings: self.alertSettings())
                     self.errors.removeValue(forKey: provider)
 
                     // Record to database for analytics
@@ -446,9 +506,11 @@ final class UsageStore {
                     // Keep old snapshot if available
                 }
             }
+            UsageNotifier.shared.deliver(alerts)
         }
 
         self.saveWindowPeaks()
+        self.saveAlertTracker()
         self.lastRefresh = Date()
         self.isRefreshing = false
 
@@ -468,6 +530,8 @@ final class UsageStore {
             self.snapshots[provider] = result.usage
             self.windowPeaks.observe(result.usage)
             self.saveWindowPeaks()
+            UsageNotifier.shared.deliver(self.alertTracker.evaluate(result.usage, settings: self.alertSettings()))
+            self.saveAlertTracker()
             self.errors.removeValue(forKey: provider)
 
             if let db = database {
