@@ -166,15 +166,20 @@ final class LedgerStore: Sendable {
         }
     }
 
-    /// Removes records for files that no longer exist on disk.
-    func purgeMissingFiles(existingPaths: Set<String>) throws {
+    /// Stops tracking files that no longer exist on disk, but keeps the usage
+    /// they recorded.
+    ///
+    /// Claude Code deletes transcripts after 30 days (`cleanupPeriodDays`), and
+    /// Codex moves or deletes old sessions; that usage still happened. Deleting
+    /// the rows here used to cut history down to about 30 days. The dedup keys
+    /// stay too, so copies of the same messages in resumed, forked, or moved
+    /// sessions keep being counted exactly once.
+    func forgetMissingFiles(existingPaths: Set<String>) throws {
         let stored = try self.allCursors()
         let missing = stored.keys.filter { !existingPaths.contains($0) }
         guard !missing.isEmpty else { return }
         try self.dbQueue.write { db in
             for path in missing {
-                try db.execute(sql: "DELETE FROM usage_hours WHERE path = ?", arguments: [path])
-                try db.execute(sql: "DELETE FROM dedup_keys WHERE path = ?", arguments: [path])
                 try db.execute(sql: "DELETE FROM file_cursor WHERE path = ?", arguments: [path])
             }
         }

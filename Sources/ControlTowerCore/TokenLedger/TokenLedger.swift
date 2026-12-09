@@ -159,7 +159,7 @@ public actor TokenLedger {
             }
         }
 
-        try store.purgeMissingFiles(existingPaths: existingPaths)
+        try store.forgetMissingFiles(existingPaths: existingPaths)
 
         return LedgerScanStats(
             filesSeen: filesSeen,
