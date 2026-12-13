@@ -38,5 +38,9 @@
 	<false/>
 	<key>NSSupportsSuddenTermination</key>
 	<false/>
+	<key>SUFeedURL</key>
+	<string>https://github.com/krishcdbry/ControlTower/releases/latest/download/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>6kA0rEUZeUDcDa+I2wkrkumIT+nbzOsPg+5hD53Pdz0=</string>
 </dict>
 </plist>

@@ -103,12 +103,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // them it shows an error alert at every launch.
         #if ENABLE_SPARKLE
         let info = Bundle.main.infoDictionary ?? [:]
-        if info["SUFeedURL"] != nil, info["SUPublicEDKey"] != nil {
-            self.updaterController = SPUStandardUpdaterController(
+        if let feed = info["SUFeedURL"] as? String, info["SUPublicEDKey"] != nil {
+            let controller = SPUStandardUpdaterController(
                 startingUpdater: true,
                 updaterDelegate: nil,
                 userDriverDelegate: nil
             )
+            self.updaterController = controller
+            self.logger.info("Sparkle started (feed \(feed), automatic checks \(controller.updater.automaticallyChecksForUpdates))")
+        } else {
+            self.logger.warning("Sparkle not started: Info.plist lacks SUFeedURL or SUPublicEDKey, so this copy cannot update itself")
         }
         #endif
 
