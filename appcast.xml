@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+    <channel>
+        <title>Control Tower</title>
+        <link>https://github.com/krishcdbry/ControlTower</link>
+        <description>Updates for Control Tower</description>
+        <language>en</language>
+        <item>
+            <title>Version 1.2.11</title>
+            <pubDate>Sun, 13 Dec 2026 17:54:25 +0000</pubDate>
+            <sparkle:version>117</sparkle:version>
+            <sparkle:shortVersionString>1.2.11</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <description><![CDATA[
+<h3>Fixed</h3>
+<ul>
+<li>Control Tower updates itself. Earlier builds shipped without an update feed, so the updater never started and never looked for new versions. The app now checks the latest GitHub release (after asking once) and installs updates in place. Copies on 1.2.10 or earlier need one manual upgrade to get here</li>
+</ul>
+            ]]></description>
+            <enclosure url="https://github.com/krishcdbry/ControlTower/releases/download/v1.2.11/ControlTower-1.2.11.zip" sparkle:edSignature="QsKTycDc20tI463CRAuqm2OKd3BFyfI7VjYz4/PEQltMSINB+XApWdnZurGLMbskjdZ6aBH5jQGgr3BG8+pyAA==" length="10302894" type="application/octet-stream"/>
+        </item>
+    </channel>
+</rss>
