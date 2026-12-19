@@ -1,6 +1,13 @@
 # Control Tower
 
-A unified macOS menu bar app for monitoring AI coding assistant usage across multiple providers.
+[![Latest Release](https://img.shields.io/github/v/release/krishcdbry/ControlTower?style=flat-square&color=6366f1)](https://github.com/krishcdbry/ControlTower/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/krishcdbry/ControlTower/total?style=flat-square&color=10b981)](https://github.com/krishcdbry/ControlTower/releases)
+[![macOS 14+](https://img.shields.io/badge/macOS-14%2B%20(Apple%20Silicon%20%26%20Intel)-000000?style=flat-square&logo=apple&logoColor=white)](https://control-tower.dev)
+[![Apple Notarized](https://img.shields.io/badge/Signed%20%26%20Notarized-Developer%20ID-22c55e?style=flat-square)](SECURITY.md)
+[![License: FSL-1.1-MIT](https://img.shields.io/badge/License-FSL--1.1--MIT-blue?style=flat-square)](LICENSE)
+[![Website](https://img.shields.io/badge/Website-control--tower.dev-8b7cff?style=flat-square)](https://control-tower.dev)
+
+A unified macOS menu bar app and `ct` CLI for monitoring AI coding assistant usage, quotas, and estimated token costs across Claude, Codex, Cursor, Gemini, GitHub Copilot, and Antigravity.
 
 <p align="center">
   <img src="https://krishcdbry.com/images/control-tower.png" alt="Control Tower" width="800">
